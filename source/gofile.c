@@ -605,28 +605,27 @@ static void folder_cache_clear(void) {
     }
 }
 
-static bool catalog_cache_load(GofileListing *out_listing, bool ignore_age) {
-    json_error_t jerr;
-    json_t *root = json_load_file(GOFILE_CATALOG_CACHE, 0, &jerr);
-    if (!root || !json_is_object(root)) {
-        if (root) json_decref(root);
-        return false;
-    }
+static bool parse_catalog_json_root(json_t *root, GofileListing *out_listing, bool check_age) {
+    if (!root || !json_is_object(root)) return false;
 
-    if (!ignore_age) {
+    if (check_age) {
         json_t *jts = json_object_get(root, "cached_at");
         int64_t cached_at = (jts && json_is_integer(jts)) ? (int64_t)json_integer_value(jts) : 0;
         int64_t now_s = (int64_t)time(NULL);
-        // Valid for 12 hours (unless user presses X to refresh)
-        if (cached_at > 0 && now_s > cached_at && (now_s - cached_at) > 43200) {
-            json_decref(root);
+        if (cached_at > 0 && now_s > cached_at && (now_s - cached_at) > 7200) {
             return false;
         }
     }
 
+    // Optional guest token from CDN catalog so direct storeX downloads work even if api.gofile.io is rate-limited
+    const char *gtok = json_string_value(json_object_get(root, "guest_token"));
+    if (gtok && strlen(gtok) >= 8 && strlen(gtok) < sizeof(g_account_token)) {
+        snprintf(g_account_token, sizeof(g_account_token), "%s", gtok);
+        save_mem_to_file(GOFILE_TOKEN_CACHE, g_account_token, strlen(g_account_token));
+    }
+
     json_t *jitems = json_object_get(root, "items");
     if (!jitems || !json_is_array(jitems) || json_array_size(jitems) == 0) {
-        json_decref(root);
         return false;
     }
 
@@ -638,10 +637,7 @@ static bool catalog_cache_load(GofileListing *out_listing, bool ignore_age) {
 
     size_t n = json_array_size(jitems);
     out_listing->items = (GofileItem *)calloc(n, sizeof(GofileItem));
-    if (!out_listing->items) {
-        json_decref(root);
-        return false;
-    }
+    if (!out_listing->items) return false;
 
     size_t idx = 0;
     size_t i = 0;
@@ -666,8 +662,52 @@ static bool catalog_cache_load(GofileListing *out_listing, bool ignore_age) {
         idx++;
     }
     out_listing->count = idx;
-    json_decref(root);
     return idx > 0;
+}
+
+static bool catalog_cache_load(GofileListing *out_listing, bool ignore_age) {
+    json_error_t jerr;
+    json_t *root = json_load_file(GOFILE_CATALOG_CACHE, 0, &jerr);
+    if (!root) return false;
+    bool ok = parse_catalog_json_root(root, out_listing, !ignore_age);
+    json_decref(root);
+    return ok;
+}
+
+static bool fetch_cdn_catalog(GofileListing *out_listing, char *err_buf, size_t err_len) {
+    CURL *curl = curl_easy_init();
+    if (!curl) return false;
+
+    MemBuf mem = {0};
+    setup_common_curl(curl);
+    curl_easy_setopt(curl, CURLOPT_URL, GOFILE_CDN_CATALOG_URL);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_mem_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
+
+    CURLcode res = curl_easy_perform(curl);
+    long http_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK || http_code != 200 || !mem.data || mem.size < 20) {
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "CDN HTTP %ld (%s)", http_code, curl_easy_strerror(res));
+        }
+        free(mem.data);
+        return false;
+    }
+
+    json_error_t jerr;
+    json_t *root = json_loads(mem.data, 0, &jerr);
+    bool ok = parse_catalog_json_root(root, out_listing, false);
+    if (ok) {
+        save_mem_to_file(GOFILE_CATALOG_CACHE, mem.data, mem.size);
+        snprintf(g_wt_mode_label, sizeof(g_wt_mode_label), "GitHub CDN");
+    }
+    if (root) json_decref(root);
+    free(mem.data);
+    return ok;
 }
 
 static void catalog_cache_save(const GofileListing *listing) {
@@ -714,11 +754,19 @@ bool gofile_load_flat_catalog(const char *root_id,
                               void *userdata,
                               char *err_buf,
                               size_t err_len) {
-    if (!force_refresh) {
-        if (catalog_cache_load(out_listing, false)) {
-            return true;
-        }
-    } else {
+    // 1. Primary universal source: GitHub CDN catalog.json (zero Gofile API calls, never 429s, instant!)
+    char cdn_err[128] = {0};
+    if (fetch_cdn_catalog(out_listing, cdn_err, sizeof(cdn_err))) {
+        return true;
+    }
+
+    // 2. Fallback: local SD cache (if offline or GitHub momentarily unreachable)
+    if (!force_refresh && catalog_cache_load(out_listing, false)) {
+        return true;
+    }
+
+    // 3. Last-resort fallback: direct Gofile API scan
+    if (force_refresh) {
         folder_cache_clear();
     }
 

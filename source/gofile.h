@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 #define GOFILE_ROOT_CONTENT_ID "u743J0"
+#define GOFILE_CDN_CATALOG_URL "https://raw.githubusercontent.com/ryusarto/SWITCHNAMAO/main/catalog.json"
 #define GOFILE_BASE_DIR        "sdmc:/switch/SwitchNaMaoPorts"
 #define GOFILE_DOWNLOAD_DIR    "sdmc:/switch/SwitchNaMaoPorts/downloads"
 #define GOFILE_TOKEN_CACHE     "sdmc:/switch/SwitchNaMaoPorts/token.cache"

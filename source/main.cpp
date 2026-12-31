@@ -22,7 +22,7 @@
 #include <unistd.h>
 #include <vector>
 
-#define APP_CUR_VERSION    "2.3.0"
+#define APP_CUR_VERSION    "2.4.0"
 #define GITHUB_OWNER_REPO  "ryusarto/SWITCHNAMAO"
 #define INSTALLED_DB_PATH  "sdmc:/switch/SwitchNaMaoPorts/installed.json"
 #define DEFAULT_NRO_PATH   "sdmc:/switch/SwitchNaMaoPorts/SwitchNaMaoPorts.nro"
