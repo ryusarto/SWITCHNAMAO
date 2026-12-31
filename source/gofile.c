@@ -766,28 +766,25 @@ bool gofile_load_flat_catalog(const char *root_id,
                               void *userdata,
                               char *err_buf,
                               size_t err_len) {
-    // 1. Primary universal source: GitHub CDN catalog.json (instant, zero Gofile API calls when repo is public)
+    // 1. Primary universal source: GitHub CDN catalog.json (instant, auto-synced every 2h when repo is public)
     char cdn_err[128] = {0};
     if (fetch_cdn_catalog(out_listing, cdn_err, sizeof(cdn_err))) {
         return true;
     }
 
-    // 2. Fast local path on startup: SD cache -> embedded romfs:/catalog.json (never starts empty!)
-    if (!force_refresh) {
-        if (catalog_cache_load(out_listing, false)) {
-            return true;
-        }
-        if (catalog_romfs_load(out_listing)) {
-            return true;
-        }
-    } else {
+    // 2. If local SD cache exists and is fresh (< 2 hours) and user didn't press [X], load instantly!
+    if (!force_refresh && catalog_cache_load(out_listing, false)) {
+        return true;
+    }
+
+    // 3. Auto-scan Gofile + all subfolders (runs automatically when SD cache is missing or > 2 hours old, or on [X])
+    if (force_refresh) {
         folder_cache_clear();
     }
 
-    // 3. Direct Gofile API scan (with 1.5s gentle pacing between subfolders)
     GofileListing root_list = {0};
     if (!gofile_list_folder(root_id, &root_list, err_buf, err_len)) {
-        // Never leave the user with an empty screen! Fallback to SD cache or embedded romfs catalog
+        // Never leave the user with an empty screen! Fallback to stale SD cache or embedded romfs catalog
         if (catalog_cache_load(out_listing, true)) return true;
         if (catalog_romfs_load(out_listing)) return true;
         return false;
