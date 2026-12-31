@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <string>
 #include <strings.h>
 #include <sys/stat.h>
@@ -22,7 +23,7 @@
 #include <unistd.h>
 #include <vector>
 
-#define APP_CUR_VERSION    "2.4.1"
+#define APP_CUR_VERSION    "2.5.0"
 #define GITHUB_OWNER_REPO  "ryusarto/SWITCHNAMAO"
 #define INSTALLED_DB_PATH  "sdmc:/switch/SwitchNaMaoPorts/installed.json"
 #define DEFAULT_NRO_PATH   "sdmc:/switch/SwitchNaMaoPorts/SwitchNaMaoPorts.nro"
@@ -438,6 +439,9 @@ static bool confirm_modal(const char *title, const char *line1, const char *line
     return false;
 }
 
+static void scan_downloads_cache(size_t& out_count, uint64_t& out_bytes);
+static size_t clear_downloads_cache();
+
 static void open_installed_manager(void) {
     size_t cursor = 0;
     size_t scroll = 0;
@@ -494,7 +498,15 @@ static void open_installed_manager(void) {
             }
         }
 
-        gfx_text(104, GFX_H - 34, 15.0f, COL_MUTED, "[A] Desinstalar selecionado por completo     [B] Voltar para o catálogo");
+        size_t cache_cnt = 0;
+        uint64_t cache_bytes = 0;
+        scan_downloads_cache(cache_cnt, cache_bytes);
+        char cache_sz[32], footer_buf[200];
+        format_bytes(cache_bytes, cache_sz, sizeof(cache_sz));
+        snprintf(footer_buf, sizeof(footer_buf),
+                 "[A] Desinstalar port   |   [Y] Limpar downloads/parciais (%zu arq, %s)   |   [B] Voltar",
+                 cache_cnt, cache_sz);
+        gfx_text(104, GFX_H - 34, 15.0f, COL_MUTED, footer_buf);
         gfx_end_frame();
     };
 
@@ -503,6 +515,28 @@ static void open_installed_manager(void) {
         padUpdate(&g_pad);
         u64 kDown = padGetButtonsDown(&g_pad);
         if (kDown & (HidNpadButton_B | HidNpadButton_Minus | HidNpadButton_Plus)) break;
+
+        if (kDown & HidNpadButton_Y) {
+            size_t cnt = 0;
+            uint64_t bytes = 0;
+            scan_downloads_cache(cnt, bytes);
+            if (cnt == 0) {
+                wait_modal("Cache de downloads limpo", "Não há downloads parciais ou temporários no SD.", "", false);
+            } else {
+                char sz[32], info[160];
+                format_bytes(bytes, sz, sizeof(sz));
+                snprintf(info, sizeof(info), "%zu arquivo(s) temporário(s) / parcial(is) — %s", cnt, sz);
+                if (confirm_modal("Limpar downloads parciais?", info,
+                                  "Apaga .part, .rar e .zip travados para poder baixar do zero.")) {
+                    size_t n = clear_downloads_cache();
+                    snprintf(g_status_msg, sizeof(g_status_msg), "Cache limpo: %zu arquivo(s) removido(s).", n);
+                    wait_modal("Downloads parciais apagados!", g_status_msg,
+                               "Agora você pode baixar e instalar novamente do zero.", false);
+                }
+            }
+            draw_mgr();
+            continue;
+        }
 
         const auto& recs = g_installed_db.records();
         if (!recs.empty()) {
@@ -527,6 +561,74 @@ static void open_installed_manager(void) {
         }
         svcSleepThread(16000000ULL);
     }
+}
+
+static int choice_modal_axb(const char *title, const char *line1, const char *line2, const char *footer) {
+    draw_modal(title, line1, line2, -1.0, COL_AMBER, footer);
+    while (appletMainLoop()) {
+        padUpdate(&g_pad);
+        u64 kDown = padGetButtonsDown(&g_pad);
+        if (kDown & HidNpadButton_A) return 1;
+        if (kDown & HidNpadButton_X) return 2;
+        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) return 0;
+        svcSleepThread(16000000ULL);
+    }
+    return 0;
+}
+
+static void remove_path_recursive(const std::string& path) {
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path.c_str());
+        if (d) {
+            struct dirent *ent;
+            while ((ent = readdir(d)) != nullptr) {
+                if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                remove_path_recursive(path + "/" + ent->d_name);
+            }
+            closedir(d);
+        }
+        rmdir(path.c_str());
+    } else {
+        unlink(path.c_str());
+    }
+}
+
+static void scan_downloads_cache(size_t& out_count, uint64_t& out_bytes) {
+    out_count = 0;
+    out_bytes = 0;
+    DIR *d = opendir(GOFILE_DOWNLOAD_DIR);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != nullptr) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        std::string full = std::string(GOFILE_DOWNLOAD_DIR) + "/" + ent->d_name;
+        struct stat st;
+        if (stat(full.c_str(), &st) == 0) {
+            out_count++;
+            if (!S_ISDIR(st.st_mode)) out_bytes += (uint64_t)st.st_size;
+        }
+    }
+    closedir(d);
+}
+
+static size_t clear_downloads_cache() {
+    size_t removed = 0;
+    DIR *d = opendir(GOFILE_DOWNLOAD_DIR);
+    if (!d) return 0;
+    std::vector<std::string> names;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != nullptr) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        names.emplace_back(ent->d_name);
+    }
+    closedir(d);
+    for (const auto& n : names) {
+        remove_path_recursive(std::string(GOFILE_DOWNLOAD_DIR) + "/" + n);
+        removed++;
+    }
+    return removed;
 }
 
 static void on_catalog_scan_progress(int cur_sub, int total_subs, const char *folder_name, void *userdata) {
@@ -619,7 +721,11 @@ static bool on_extract_progress(uint32_t current, uint32_t total, const char *fi
 
     double pct = (total > 0) ? ((double)current * 100.0 / (double)total) : 0.0;
     char l1[64];
-    snprintf(l1, sizeof(l1), "Arquivo %u de %u (%.0f%%)", current, total, pct);
+    if (total == 1000) {
+        snprintf(l1, sizeof(l1), "Progresso: %.1f%%", pct);
+    } else {
+        snprintf(l1, sizeof(l1), "Arquivo %u de %u (%.0f%%)", current, total, pct);
+    }
     draw_modal("Etapa 2/3 — Extraindo arquivos para o SD...", l1, filename ? filename : "", pct,
                COL_AMBER, "Tela sempre ligada (Always Awake)   |   [B] Cancelar");
     return true;
@@ -652,18 +758,45 @@ static void handle_download_item(const GofileItem *item) {
         return;
     }
 
-    char dl_path[512];
+    char dl_path[512], part_path[528];
     snprintf(dl_path, sizeof(dl_path), "%s/%s", GOFILE_DOWNLOAD_DIR, item->name);
+    snprintf(part_path, sizeof(part_path), "%s.part", dl_path);
+
+    // Check existing downloaded or partial file and let the user choose resume vs clean restart
+    bool already_downloaded = false;
+    struct stat st_dl, st_part;
+    bool has_dl = (stat(dl_path, &st_dl) == 0);
+    bool has_part = (stat(part_path, &st_part) == 0 && st_part.st_size > 0);
+    if (has_dl && item->size > 0 && (uint64_t)st_dl.st_size == item->size) {
+        int ch = choice_modal_axb("Arquivo já está baixado no SD",
+                                  item->name,
+                                  "Se a extração travou antes, apague e baixe do zero com [X].",
+                                  "[A] Extrair agora   |   [X] Apagar e baixar do zero   |   [B] Voltar");
+        if (ch == 0) return;
+        if (ch == 2) {
+            remove_path_recursive(dl_path);
+            remove_path_recursive(part_path);
+            already_downloaded = false;
+        } else {
+            already_downloaded = true;
+        }
+    } else if (has_dl || has_part) {
+        int ch = choice_modal_axb("Download anterior incompleto encontrado",
+                                  item->name,
+                                  "Você pode continuar de onde parou ou apagar e recomeçar limpo.",
+                                  "[A] Continuar download   |   [X] Apagar e baixar do zero   |   [B] Voltar");
+        if (ch == 0) return;
+        if (ch == 2) {
+            remove_path_recursive(dl_path);
+            remove_path_recursive(part_path);
+        } else if (has_dl) {
+            // Corrupted/wrong-size final file: remove it so download runs cleanly
+            remove_path_recursive(dl_path);
+        }
+    }
 
     // Keep Switch awake during the entire download + extraction + Home install pipeline!
     AlwaysAwakeGuard awake;
-
-    // Skip download if the complete file is already in downloads/ (e.g. after interrupted extraction)
-    bool already_downloaded = false;
-    struct stat st_dl;
-    if (stat(dl_path, &st_dl) == 0 && item->size > 0 && (uint64_t)st_dl.st_size == item->size) {
-        already_downloaded = true;
-    }
 
     char err[256] = {0};
     if (!already_downloaded) {
@@ -852,7 +985,19 @@ int main(int argc, char **argv) {
 
     romfsInit();
     gfx_init();
-    socketInitializeDefault();
+    // High-throughput BSD socket config (1 MB TCP RX / 2 MB max, 8x efficiency) for max Wi-Fi speed
+    static const SocketInitConfig sock_cfg = {
+        .tcp_tx_buf_size     = 0x40000,
+        .tcp_rx_buf_size     = 0x100000,
+        .tcp_tx_buf_max_size = 0x80000,
+        .tcp_rx_buf_max_size = 0x200000,
+        .udp_tx_buf_size     = 0x2400,
+        .udp_rx_buf_size     = 0xA500,
+        .sb_efficiency       = 8,
+        .num_bsd_sessions    = 3,
+        .bsd_service_type    = BsdServiceType_User,
+    };
+    socketInitialize(&sock_cfg);
     gofile_global_init();
     gfx_image_load_mem(&g_logo, logo_bin, (int)logo_bin_size);
     g_installed_db.load(INSTALLED_DB_PATH);

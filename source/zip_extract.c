@@ -388,6 +388,8 @@ bool extract_switch_zip(const char *zip_path,
             ok = false;
             break;
         }
+        char *out_buf = (char *)malloc(1024 * 1024);
+        if (out_buf) setvbuf(out, out_buf, _IOFBF, 1024 * 1024);
 
         int nread = 0;
         while ((nread = unzReadCurrentFile(uf, buf, (unsigned int)buf_size)) > 0) {
@@ -409,8 +411,12 @@ bool extract_switch_zip(const char *zip_path,
         }
 
         fclose(out);
+        free(out_buf);
         unzCloseCurrentFile(uf);
-        if (!ok) break;
+        if (!ok) {
+            unlink(full_path);
+            break;
+        }
 
         if (recorded_cb && !has_extension_ci(full_path, ".nsp")) {
             recorded_cb(full_path, userdata);

@@ -21,6 +21,7 @@ typedef intptr_t LPARAM;
 #include <string>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -158,6 +159,38 @@ void analyzeRarEntries(const std::vector<std::string>& entries,
     }
 }
 
+struct RarCbState {
+    ZipProgressCb cb = nullptr;
+    void *userdata = nullptr;
+    uint64_t bytes_done = 0;
+    uint64_t total_bytes = 0;
+    uint64_t last_cb_bytes = 0;
+    std::string current_label;
+    bool cancelled = false;
+};
+
+static int PASCAL unrar_progress_callback(UINT msg, LPARAM user_data, LPARAM p1, LPARAM p2) {
+    (void)p1;
+    auto *st = reinterpret_cast<RarCbState *>(user_data);
+    if (!st) return 1;
+    if (msg == UCM_PROCESSDATA && p2 > 0) {
+        st->bytes_done += static_cast<uint64_t>(p2);
+        // Report every 256 KB so progress bar is smooth and [B] cancels immediately
+        if (st->cb && (st->bytes_done - st->last_cb_bytes >= 262144ULL || st->bytes_done >= st->total_bytes)) {
+            st->last_cb_bytes = st->bytes_done;
+            uint32_t permille = (st->total_bytes > 0)
+                ? static_cast<uint32_t>((st->bytes_done * 1000ULL) / st->total_bytes)
+                : 0;
+            if (permille > 1000) permille = 1000;
+            if (!st->cb(permille, 1000, st->current_label.c_str(), st->userdata)) {
+                st->cancelled = true;
+                return -1; // Abort RARProcessFile immediately!
+            }
+        }
+    }
+    return 1;
+}
+
 } // namespace
 
 bool extract_switch_rar(const char *rar_path,
@@ -246,6 +279,12 @@ bool extract_switch_rar(const char *rar_path,
     uint32_t current = 0;
     bool ok = true;
 
+    RarCbState rcb;
+    rcb.cb = progress_cb;
+    rcb.userdata = userdata;
+    rcb.total_bytes = total_uncomp;
+    RARSetCallback(h_ext, unrar_progress_callback, reinterpret_cast<LPARAM>(&rcb));
+
     while (RARReadHeaderEx(h_ext, &hdr) == 0) {
         bool is_dir = (hdr.Flags & RHDF_DIRECTORY) != 0;
         std::string norm = normalizePath(hdr.FileName);
@@ -265,8 +304,15 @@ bool extract_switch_rar(const char *rar_path,
         }
 
         current++;
+        char label_buf[320];
+        snprintf(label_buf, sizeof(label_buf), "[%u/%u] %s", current, total, entry.c_str());
+        rcb.current_label = label_buf;
+
         if (progress_cb) {
-            if (!progress_cb(current, total, entry.c_str(), userdata)) {
+            uint32_t permille = (total_uncomp > 0)
+                ? static_cast<uint32_t>((rcb.bytes_done * 1000ULL) / total_uncomp)
+                : ((total > 0) ? (current * 1000U / total) : 0);
+            if (!progress_cb(permille, 1000, rcb.current_label.c_str(), userdata)) {
                 snprintf(err_buf, err_len, "Extracao cancelada pelo usuario");
                 ok = false;
                 break;
@@ -286,6 +332,7 @@ bool extract_switch_rar(const char *rar_path,
         if (protect_configs && is_protected_config_file(full_path.c_str())) {
             struct stat st_exist;
             if (stat(full_path.c_str(), &st_exist) == 0) {
+                rcb.bytes_done += ((uint64_t)hdr.UnpSizeHigh << 32) | (uint64_t)hdr.UnpSize;
                 RARProcessFile(h_ext, RAR_SKIP, nullptr, nullptr);
                 if (out_result) out_result->skipped_configs++;
                 continue;
@@ -293,7 +340,14 @@ bool extract_switch_rar(const char *rar_path,
         }
 
         int rc = RARProcessFile(h_ext, RAR_EXTRACT, nullptr, const_cast<char*>(full_path.c_str()));
+        if (rcb.cancelled) {
+            unlink(full_path.c_str());
+            snprintf(err_buf, err_len, "Extracao cancelada pelo usuario");
+            ok = false;
+            break;
+        }
         if (rc != 0) {
+            unlink(full_path.c_str());
             snprintf(err_buf, err_len, "Erro ao extrair %s (RAR codigo %d)", entry.c_str(), rc);
             ok = false;
             break;

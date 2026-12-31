@@ -962,8 +962,12 @@ bool gofile_download_file(const GofileItem *item,
     int start_part = 0;
     uint64_t start_part_written = 0;
 
-    size_t io_buf_sz = 2 * 1024 * 1024;
+    size_t io_buf_sz = 4 * 1024 * 1024;
     char *io_buf = (char *)malloc(io_buf_sz);
+    if (!io_buf) {
+        io_buf_sz = 2 * 1024 * 1024;
+        io_buf = (char *)malloc(io_buf_sz);
+    }
     FILE *fp = NULL;
 
     if (is_split) {
@@ -1060,6 +1064,8 @@ bool gofile_download_file(const GofileItem *item,
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
     curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
     curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 512 * 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 512L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 120L);
