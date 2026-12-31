@@ -25,7 +25,7 @@ ROMFS       := romfs
 
 APP_TITLE   := Switch Na Mão Ports
 APP_AUTHOR  := Ryusarto
-APP_VERSION := 2.0.0
+APP_VERSION := 2.1.0
 
 #---------------------------------------------------------------------------------
 # Compiler & Linker options
@@ -42,7 +42,7 @@ CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++20
 ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS := -lcurl -ljansson -lminizip -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx -lm
+LIBS := -L$(TOPDIR)/third_party/unrar -lunrar -lcurl -ljansson -lminizip -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx -lm
 
 LIBDIRS := $(PORTLIBS) $(LIBNX)
 
@@ -113,7 +113,10 @@ endif
 
 .PHONY: $(BUILD) clean all
 
-all: $(BUILD)
+all: unrar_lib $(BUILD)
+
+unrar_lib:
+	@$(MAKE) --no-print-directory -C $(CURDIR)/third_party/unrar -f Makefile.switch libunrar.a
 
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@

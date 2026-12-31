@@ -1,5 +1,6 @@
 #include "gofile.h"
 #include "zip_extract.h"
+#include "rar_extract.hpp"
 #include "gfx.h"
 #include "home_installer.hpp"
 #include "logo_bin.h"
@@ -447,7 +448,8 @@ static void handle_download_item(const GofileItem *item) {
     }
 
     uint64_t free_bytes = get_sd_free_bytes();
-    uint64_t needed = has_extension_ci(item->name, ".zip") ? (item->size * 2) : item->size;
+    bool is_archive = has_extension_ci(item->name, ".zip") || has_extension_ci(item->name, ".rar");
+    uint64_t needed = is_archive ? (item->size * 2) : item->size;
     if (free_bytes > 0 && item->size > 0 && free_bytes < needed) {
         char msg1[128], need_s[32], free_s[32];
         format_bytes(needed, need_s, sizeof(need_s));
@@ -475,15 +477,17 @@ static void handle_download_item(const GofileItem *item) {
         return;
     }
 
-    if (has_extension_ci(item->name, ".zip")) {
-        u64 zip_tick = 0;
+    if (has_extension_ci(item->name, ".zip") || has_extension_ci(item->name, ".rar")) {
+        bool is_rar = has_extension_ci(item->name, ".rar");
+        u64 ext_tick = 0;
         ZipExtractResult xres = {};
-        if (!extract_switch_zip(dl_path, item->name, g_extract_mode,
-                                on_zip_progress, &zip_tick,
-                                &xres, err, sizeof(err))) {
-            wait_modal("Erro ao extrair ZIP", err,
-                       "ZIP mantido em /switch/SwitchNaMaoPorts/downloads/", true);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Erro ZIP: %s", err);
+        bool ext_ok = is_rar
+            ? extract_switch_rar(dl_path, item->name, g_extract_mode, on_zip_progress, &ext_tick, &xres, err, sizeof(err))
+            : extract_switch_zip(dl_path, item->name, g_extract_mode, on_zip_progress, &ext_tick, &xres, err, sizeof(err));
+        if (!ext_ok) {
+            wait_modal(is_rar ? "Erro ao extrair RAR" : "Erro ao extrair ZIP", err,
+                       "Arquivo mantido em /switch/SwitchNaMaoPorts/downloads/", true);
+            snprintf(g_status_msg, sizeof(g_status_msg), "Erro %s: %s", is_rar ? "RAR" : "ZIP", err);
             return;
         }
         unlink(dl_path);
@@ -569,7 +573,7 @@ static void handle_download_item(const GofileItem *item) {
         char info[560];
         snprintf(info, sizeof(info), "Salvo em: %s", dl_path);
         wait_modal("Download concluído!", info,
-                   "Formato não suportado para extração automática (use ZIP/NSP/NRO).", false);
+                   "Formato não suportado para extração automática (use ZIP/RAR/NSP/NRO).", false);
         snprintf(g_status_msg, sizeof(g_status_msg), "Baixado: %s", item->name);
     }
 }

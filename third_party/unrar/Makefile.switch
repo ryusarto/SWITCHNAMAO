@@ -1,0 +1,26 @@
+DEVKITPRO ?= /opt/devkitpro
+CXX       := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
+AR        := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc-ar
+
+ARCH      := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+CXXFLAGS  := -O2 -std=gnu++17 $(ARCH) -Wno-switch -Wno-dangling-else -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -Wno-parentheses
+DEFINES   := -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -DLITTLE_ENDIAN -DRARDLL -DSILENT -D__SWITCH__ -I$(DEVKITPRO)/libnx/include
+
+OBJECTS   := rar.o strlist.o strfn.o pathfn.o smallfn.o global.o file.o filefn.o filcreat.o \
+             archive.o arcread.o unicode.o system.o crypt.o crc.o rawread.o encname.o \
+             resource.o match.o timefn.o rdwrfn.o consio.o options.o errhnd.o rarvm.o secpassword.o \
+             rijndael.o getbits.o sha1.o sha256.o blake2s.o hash.o extinfo.o extract.o volume.o \
+             list.o find.o unpack.o headers.o threadpool.o rs16.o cmddata.o ui.o largepage.o \
+             filestr.o scantree.o dll.o qopen.o
+
+all: libunrar.a
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) $(DEFINES) -c $< -o $@
+
+libunrar.a: $(OBJECTS)
+	@rm -f $@
+	$(AR) rcs $@ $(OBJECTS)
+
+clean:
+	@rm -f $(OBJECTS) libunrar.a

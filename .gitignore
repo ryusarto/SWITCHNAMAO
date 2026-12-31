@@ -3,4 +3,6 @@ build/
 *.nacp
 *.elf
 *.map
+*.o
+third_party/unrar/libunrar.a
 .DS_Store
