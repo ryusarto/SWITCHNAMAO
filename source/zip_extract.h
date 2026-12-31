@@ -25,7 +25,7 @@ typedef struct {
     uint64_t total_uncompressed;
 } ZipExtractResult;
 
-typedef void (*ZipProgressCb)(uint32_t current_file, uint32_t total_files, const char *filename, void *userdata);
+typedef bool (*ZipProgressCb)(uint32_t current_file, uint32_t total_files, const char *filename, void *userdata);
 typedef void (*ZipFileRecordedCb)(const char *full_path, void *userdata);
 
 bool ensure_dir_recursive(const char *dir_path);

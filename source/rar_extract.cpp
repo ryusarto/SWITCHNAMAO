@@ -266,7 +266,11 @@ bool extract_switch_rar(const char *rar_path,
 
         current++;
         if (progress_cb) {
-            progress_cb(current, total, entry.c_str(), userdata);
+            if (!progress_cb(current, total, entry.c_str(), userdata)) {
+                snprintf(err_buf, err_len, "Extracao cancelada pelo usuario");
+                ok = false;
+                break;
+            }
         }
 
         std::string full_path = (base_dir == "sdmc:/")

@@ -339,7 +339,11 @@ bool extract_switch_zip(const char *zip_path,
         }
 
         if (progress_cb) {
-            progress_cb(current, total, entry, userdata);
+            if (!progress_cb(current, total, entry, userdata)) {
+                snprintf(err_buf, err_len, "Extracao cancelada pelo usuario");
+                ok = false;
+                break;
+            }
         }
 
         char full_path[768];
@@ -389,6 +393,11 @@ bool extract_switch_zip(const char *zip_path,
         while ((nread = unzReadCurrentFile(uf, buf, (unsigned int)buf_size)) > 0) {
             if (fwrite(buf, 1, (size_t)nread, out) != (size_t)nread) {
                 snprintf(err_buf, err_len, "Erro ao gravar %s (SD cheio?)", entry);
+                ok = false;
+                break;
+            }
+            if (progress_cb && !progress_cb(current, total, entry, userdata)) {
+                snprintf(err_buf, err_len, "Extracao cancelada pelo usuario");
                 ok = false;
                 break;
             }

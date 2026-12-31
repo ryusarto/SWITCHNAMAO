@@ -596,6 +596,202 @@ void gofile_free_listing(GofileListing *listing) {
     listing->count = 0;
 }
 
+static void folder_cache_clear(void) {
+    for (int i = 0; i < FOLDER_CACHE_MAX; i++) {
+        if (g_folder_cache[i].used) {
+            gofile_free_listing(&g_folder_cache[i].listing);
+            g_folder_cache[i].used = false;
+        }
+    }
+}
+
+static bool catalog_cache_load(GofileListing *out_listing, bool ignore_age) {
+    json_error_t jerr;
+    json_t *root = json_load_file(GOFILE_CATALOG_CACHE, 0, &jerr);
+    if (!root || !json_is_object(root)) {
+        if (root) json_decref(root);
+        return false;
+    }
+
+    if (!ignore_age) {
+        json_t *jts = json_object_get(root, "cached_at");
+        int64_t cached_at = (jts && json_is_integer(jts)) ? (int64_t)json_integer_value(jts) : 0;
+        int64_t now_s = (int64_t)time(NULL);
+        // Valid for 12 hours (unless user presses X to refresh)
+        if (cached_at > 0 && now_s > cached_at && (now_s - cached_at) > 43200) {
+            json_decref(root);
+            return false;
+        }
+    }
+
+    json_t *jitems = json_object_get(root, "items");
+    if (!jitems || !json_is_array(jitems) || json_array_size(jitems) == 0) {
+        json_decref(root);
+        return false;
+    }
+
+    memset(out_listing, 0, sizeof(*out_listing));
+    const char *fid = json_string_value(json_object_get(root, "folder_id"));
+    const char *fname = json_string_value(json_object_get(root, "folder_name"));
+    snprintf(out_listing->folder_id, sizeof(out_listing->folder_id), "%s", fid ? fid : GOFILE_ROOT_CONTENT_ID);
+    snprintf(out_listing->folder_name, sizeof(out_listing->folder_name), "%s", fname ? fname : "Port");
+
+    size_t n = json_array_size(jitems);
+    out_listing->items = (GofileItem *)calloc(n, sizeof(GofileItem));
+    if (!out_listing->items) {
+        json_decref(root);
+        return false;
+    }
+
+    size_t idx = 0;
+    size_t i = 0;
+    json_t *v = NULL;
+    json_array_foreach(jitems, i, v) {
+        if (!json_is_object(v)) continue;
+        GofileItem *it = &out_listing->items[idx];
+        const char *id = json_string_value(json_object_get(v, "id"));
+        const char *name = json_string_value(json_object_get(v, "name"));
+        const char *link = json_string_value(json_object_get(v, "link"));
+        const char *flbl = json_string_value(json_object_get(v, "folder_label"));
+        json_t *jsz = json_object_get(v, "size");
+        json_t *jct = json_object_get(v, "create_time");
+
+        if (id) snprintf(it->id, sizeof(it->id), "%s", id);
+        if (name) snprintf(it->name, sizeof(it->name), "%s", name);
+        if (link) snprintf(it->link, sizeof(it->link), "%s", link);
+        if (flbl) snprintf(it->folder_label, sizeof(it->folder_label), "%s", flbl);
+        it->size = (jsz && json_is_integer(jsz)) ? (uint64_t)json_integer_value(jsz) : 0;
+        it->create_time = (jct && json_is_integer(jct)) ? (int64_t)json_integer_value(jct) : 0;
+        it->is_folder = false;
+        idx++;
+    }
+    out_listing->count = idx;
+    json_decref(root);
+    return idx > 0;
+}
+
+static void catalog_cache_save(const GofileListing *listing) {
+    if (!listing || listing->count == 0) return;
+    ensure_dir_recursive(GOFILE_BASE_DIR);
+
+    json_t *root = json_object();
+    json_object_set_new(root, "cached_at", json_integer((json_int_t)time(NULL)));
+    json_object_set_new(root, "folder_id", json_string(listing->folder_id));
+    json_object_set_new(root, "folder_name", json_string(listing->folder_name));
+
+    json_t *arr = json_array();
+    for (size_t i = 0; i < listing->count; i++) {
+        const GofileItem *it = &listing->items[i];
+        json_t *o = json_object();
+        json_object_set_new(o, "id", json_string(it->id));
+        json_object_set_new(o, "name", json_string(it->name));
+        json_object_set_new(o, "link", json_string(it->link));
+        json_object_set_new(o, "folder_label", json_string(it->folder_label));
+        json_object_set_new(o, "size", json_integer((json_int_t)it->size));
+        json_object_set_new(o, "create_time", json_integer((json_int_t)it->create_time));
+        json_array_append_new(arr, o);
+    }
+    json_object_set_new(root, "items", arr);
+    json_dump_file(root, GOFILE_CATALOG_CACHE, JSON_COMPACT);
+    json_decref(root);
+}
+
+static void append_item(GofileItem **arr, size_t *count, size_t *cap, const GofileItem *it) {
+    if (*count >= *cap) {
+        size_t next_cap = (*cap == 0) ? 64 : (*cap * 2);
+        GofileItem *n = (GofileItem *)realloc(*arr, next_cap * sizeof(GofileItem));
+        if (!n) return;
+        *arr = n;
+        *cap = next_cap;
+    }
+    (*arr)[(*count)++] = *it;
+}
+
+bool gofile_load_flat_catalog(const char *root_id,
+                              bool force_refresh,
+                              GofileListing *out_listing,
+                              GofileScanProgressCb scan_cb,
+                              void *userdata,
+                              char *err_buf,
+                              size_t err_len) {
+    if (!force_refresh) {
+        if (catalog_cache_load(out_listing, false)) {
+            return true;
+        }
+    } else {
+        folder_cache_clear();
+    }
+
+    GofileListing root_list = {0};
+    if (!gofile_list_folder(root_id, &root_list, err_buf, err_len)) {
+        // Fallback to stale disk cache if Gofile is temporarily rate-limiting
+        if (catalog_cache_load(out_listing, true)) {
+            return true;
+        }
+        return false;
+    }
+
+    GofileItem *flat = NULL;
+    size_t flat_cnt = 0;
+    size_t flat_cap = 0;
+
+    // Count subfolders first for progress reporting
+    int total_subs = 0;
+    for (size_t i = 0; i < root_list.count; i++) {
+        if (root_list.items[i].is_folder) total_subs++;
+    }
+
+    int cur_sub = 0;
+    for (size_t i = 0; i < root_list.count; i++) {
+        GofileItem it = root_list.items[i];
+        if (!it.is_folder) {
+            it.folder_label[0] = '\0';
+            append_item(&flat, &flat_cnt, &flat_cap, &it);
+        } else {
+            cur_sub++;
+            if (scan_cb) scan_cb(cur_sub, total_subs, it.name, userdata);
+            usleep(350000); // Gentle 350ms pacing to avoid 429 rate limit
+
+            GofileListing sub = {0};
+            char sub_err[128] = {0};
+            if (gofile_list_folder(it.id, &sub, sub_err, sizeof(sub_err))) {
+                for (size_t j = 0; j < sub.count; j++) {
+                    GofileItem sit = sub.items[j];
+                    if (!sit.is_folder) {
+                        snprintf(sit.folder_label, sizeof(sit.folder_label), "%s", it.name);
+                        append_item(&flat, &flat_cnt, &flat_cap, &sit);
+                    } else {
+                        // One extra level deep if nested folder exists
+                        usleep(350000);
+                        GofileListing sub2 = {0};
+                        if (gofile_list_folder(sit.id, &sub2, sub_err, sizeof(sub_err))) {
+                            for (size_t k = 0; k < sub2.count; k++) {
+                                if (!sub2.items[k].is_folder) {
+                                    GofileItem s2 = sub2.items[k];
+                                    snprintf(s2.folder_label, sizeof(s2.folder_label), "%s / %s", it.name, sit.name);
+                                    append_item(&flat, &flat_cnt, &flat_cap, &s2);
+                                }
+                            }
+                            gofile_free_listing(&sub2);
+                        }
+                    }
+                }
+                gofile_free_listing(&sub);
+            }
+        }
+    }
+
+    memset(out_listing, 0, sizeof(*out_listing));
+    snprintf(out_listing->folder_id, sizeof(out_listing->folder_id), "%s", root_list.folder_id);
+    snprintf(out_listing->folder_name, sizeof(out_listing->folder_name), "%s", root_list.folder_name);
+    out_listing->items = flat;
+    out_listing->count = flat_cnt;
+    gofile_free_listing(&root_list);
+
+    catalog_cache_save(out_listing);
+    return true;
+}
+
 #define FAT32_SAFE_LIMIT  4290000000ULL
 #define SPLIT_PART_BYTES  0x80000000ULL // 2 GiB por parte (seguro no FAT32!)
 

@@ -22,7 +22,7 @@
 #include <unistd.h>
 #include <vector>
 
-#define APP_CUR_VERSION    "2.2.0"
+#define APP_CUR_VERSION    "2.3.0"
 #define GITHUB_OWNER_REPO  "ryusarto/SWITCHNAMAO"
 #define INSTALLED_DB_PATH  "sdmc:/switch/SwitchNaMaoPorts/installed.json"
 #define DEFAULT_NRO_PATH   "sdmc:/switch/SwitchNaMaoPorts/SwitchNaMaoPorts.nro"
@@ -73,6 +73,18 @@ static GfxImage g_logo = {};
 static InstalledDb g_installed_db;
 static SelfUpdateInfo g_self_update;
 static std::string g_self_nro_path = DEFAULT_NRO_PATH;
+
+// Keeps the Switch screen awake and prevents sleep mode during downloads/extractions/installs
+struct AlwaysAwakeGuard {
+    AlwaysAwakeGuard() {
+        appletSetMediaPlaybackState(true);
+        appletSetAutoSleepDisabled(true);
+    }
+    ~AlwaysAwakeGuard() {
+        appletSetAutoSleepDisabled(false);
+        appletSetMediaPlaybackState(false);
+    }
+};
 
 static void format_bytes(uint64_t bytes, char *out, size_t out_len) {
     if (bytes >= (1ULL << 30)) {
@@ -309,14 +321,20 @@ static void draw_listing(void) {
                 gfx_text_centered(bx + 59, ry + 21, 13.0f, gfx_rgb(253, 224, 71), "Nova versão!");
             }
 
-            char meta[160];
+            char meta[220];
             if (it->is_folder) {
                 snprintf(meta, sizeof(meta), "Pasta");
             } else {
                 char sz[32], dt[64];
                 format_bytes(it->size, sz, sizeof(sz));
                 format_date_br(it->create_time, dt, sizeof(dt));
-                if (dt[0]) {
+                if (it->folder_label[0] && dt[0]) {
+                    snprintf(meta, sizeof(meta), "[%s]   •   %s   •   %s%s",
+                             it->folder_label, dt, sz, (it->size >= 4294967295ULL) ? "   •   >4GB FAT32" : "");
+                } else if (it->folder_label[0]) {
+                    snprintf(meta, sizeof(meta), "[%s]   •   %s%s",
+                             it->folder_label, sz, (it->size >= 4294967295ULL) ? "   •   >4GB FAT32" : "");
+                } else if (dt[0]) {
                     snprintf(meta, sizeof(meta), "%s   •   %s%s",
                              dt, sz, (it->size >= 4294967295ULL) ? "   •   >4GB FAT32" : "");
                 } else {
@@ -511,22 +529,25 @@ static void open_installed_manager(void) {
     }
 }
 
-static bool load_current_folder(bool force_session_refresh) {
-    NavFrame *cur = &g_nav_stack[g_nav_depth];
-    draw_modal("Conectando ao Gofile...", "Obtendo lista atualizada de gofile.io/d/u743J0",
-               "Autenticando sessão e calculando token dinâmico (wt.obf.js)...",
+static void on_catalog_scan_progress(int cur_sub, int total_subs, const char *folder_name, void *userdata) {
+    (void)userdata;
+    double pct = (total_subs > 0) ? ((double)cur_sub * 100.0 / (double)total_subs) : 0.0;
+    char l1[96];
+    snprintf(l1, sizeof(l1), "Indexando subpasta %d de %d...", cur_sub, total_subs);
+    draw_modal("Atualizando catálogo completo...", l1, folder_name ? folder_name : "", pct, COL_BORDER_SEL, "");
+}
+
+static bool load_current_folder(bool force_refresh) {
+    draw_modal(force_refresh ? "Atualizando catálogo no Gofile..." : "Carregando catálogo de ports...",
+               force_refresh ? "Varrendo pasta principal e todas as subpastas..." : "Lendo cache local / conectando ao Gofile...",
+               "Todos os ports (inclusive de subpastas) ficam numa lista única.",
                -1.0, COL_BORDER_SEL, "");
 
+    AlwaysAwakeGuard awake;
     char err[256] = {0};
-    if (force_session_refresh) {
-        if (!gofile_ensure_session(true, err, sizeof(err))) {
-            snprintf(g_status_msg, sizeof(g_status_msg), "Erro: %s", err);
-            return false;
-        }
-    }
-
     GofileListing next = {};
-    if (!gofile_list_folder(cur->id, &next, err, sizeof(err))) {
+    if (!gofile_load_flat_catalog(GOFILE_ROOT_CONTENT_ID, force_refresh, &next,
+                                  on_catalog_scan_progress, nullptr, err, sizeof(err))) {
         snprintf(g_status_msg, sizeof(g_status_msg), "Erro: %s", err);
         return false;
     }
@@ -534,8 +555,10 @@ static bool load_current_folder(bool force_session_refresh) {
     gofile_free_listing(&g_listing);
     g_listing = next;
     sort_current_listing();
-    snprintf(g_status_msg, sizeof(g_status_msg), "%zu itens carregados de %s",
-             g_listing.count, g_listing.folder_name);
+    g_nav_stack[0].cursor = 0;
+    g_nav_stack[0].scroll = 0;
+    snprintf(g_status_msg, sizeof(g_status_msg), "%zu ports prontos (%s)",
+             g_listing.count, force_refresh ? "atualizado do Gofile" : "carregado");
     return true;
 }
 
@@ -578,18 +601,28 @@ struct ExtractCbCtx {
     std::vector<std::string> extracted_files;
 };
 
-static void on_extract_progress(uint32_t current, uint32_t total, const char *filename, void *userdata) {
+static bool on_extract_progress(uint32_t current, uint32_t total, const char *filename, void *userdata) {
     auto* ctx = static_cast<ExtractCbCtx*>(userdata);
+
+    padUpdate(&g_pad);
+    u64 kDown = padGetButtonsDown(&g_pad);
+    u64 kHeld = padGetButtons(&g_pad);
+    if ((kDown & HidNpadButton_B) || (kHeld & HidNpadButton_B)) {
+        return false; // Cancel extraction immediately
+    }
+
     u64 now = armGetSystemTick();
-    if (armTicksToNs(now - ctx->last_tick) < 120000000ULL && current < total) {
-        return;
+    if (armTicksToNs(now - ctx->last_tick) < 140000000ULL && current < total) {
+        return true;
     }
     ctx->last_tick = now;
 
     double pct = (total > 0) ? ((double)current * 100.0 / (double)total) : 0.0;
     char l1[64];
     snprintf(l1, sizeof(l1), "Arquivo %u de %u (%.0f%%)", current, total, pct);
-    draw_modal("Etapa 2/3 — Extraindo arquivos para o SD...", l1, filename ? filename : "", pct, COL_AMBER, "");
+    draw_modal("Etapa 2/3 — Extraindo arquivos para o SD...", l1, filename ? filename : "", pct,
+               COL_AMBER, "Tela sempre ligada (Always Awake)   |   [B] Cancelar");
+    return true;
 }
 
 static void on_file_recorded(const char *full_path, void *userdata) {
@@ -622,18 +655,30 @@ static void handle_download_item(const GofileItem *item) {
     char dl_path[512];
     snprintf(dl_path, sizeof(dl_path), "%s/%s", GOFILE_DOWNLOAD_DIR, item->name);
 
-    DlUiState ui = { item->name, 0 };
-    bool cancelled = false;
-    char err[256] = {0};
+    // Keep Switch awake during the entire download + extraction + Home install pipeline!
+    AlwaysAwakeGuard awake;
 
-    if (!gofile_download_file(item, dl_path, on_download_progress, &ui, &cancelled, err, sizeof(err))) {
-        if (cancelled) {
-            snprintf(g_status_msg, sizeof(g_status_msg), "Download cancelado (progresso salvo em .part).");
-        } else {
-            wait_modal("Erro no download", err, "Tente novamente com [A] ou atualize com [X].", true);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Erro: %s", err);
+    // Skip download if the complete file is already in downloads/ (e.g. after interrupted extraction)
+    bool already_downloaded = false;
+    struct stat st_dl;
+    if (stat(dl_path, &st_dl) == 0 && item->size > 0 && (uint64_t)st_dl.st_size == item->size) {
+        already_downloaded = true;
+    }
+
+    char err[256] = {0};
+    if (!already_downloaded) {
+        DlUiState ui = { item->name, 0 };
+        bool cancelled = false;
+
+        if (!gofile_download_file(item, dl_path, on_download_progress, &ui, &cancelled, err, sizeof(err))) {
+            if (cancelled) {
+                snprintf(g_status_msg, sizeof(g_status_msg), "Download cancelado (progresso salvo em .part).");
+            } else {
+                wait_modal("Erro no download", err, "Tente novamente com [A] ou atualize o catálogo com [X].", true);
+                snprintf(g_status_msg, sizeof(g_status_msg), "Erro: %s", err);
+            }
+            return;
         }
-        return;
     }
 
     InstalledPortRecord rec;
@@ -898,7 +943,7 @@ int main(int argc, char **argv) {
             open_installed_manager();
             redraw = true;
         } else if (kDown & HidNpadButton_X) {
-            load_current_folder(false);
+            load_current_folder(true);
             redraw = true;
         } else if (kDown & HidNpadButton_Y) {
             g_protect_configs = !g_protect_configs;
