@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define GOFILE_ROOT_CONTENT_ID "u743J0"
 #define GOFILE_BASE_DIR        "sdmc:/switch/SwitchNaMaoPorts"
 #define GOFILE_DOWNLOAD_DIR    "sdmc:/switch/SwitchNaMaoPorts/downloads"
@@ -54,5 +58,9 @@ bool gofile_download_file(const GofileItem *item,
                           size_t err_len);
 
 const char *gofile_get_wt_mode_label(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // GOFILE_H

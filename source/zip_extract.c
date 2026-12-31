@@ -1,136 +1,14 @@
 #include "zip_extract.h"
 
 #include <minizip/unzip.h>
-#include <switch.h>
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
-#include <unistd.h>
-
-// Virtual multi-part reader for >4 GB ZIP archives split into 00, 01, 02... on FAT32!
-typedef struct {
-    char dir[512];
-    int part_count;
-    uint64_t part_sizes[64];
-    uint64_t part_offsets[65];
-    uint64_t total_size;
-    uint64_t pos;
-    int open_idx;
-    FILE *fp;
-} SplitZipStream;
-
-static voidpf ZCALLBACK sz_open64(voidpf opaque, const void *filename, int mode) {
-    (void)opaque; (void)mode;
-    const char *dir = (const char *)filename;
-    SplitZipStream *s = (SplitZipStream *)calloc(1, sizeof(SplitZipStream));
-    if (!s) return NULL;
-    strncpy(s->dir, dir, sizeof(s->dir) - 1);
-    s->open_idx = -1;
-    uint64_t off = 0;
-    for (int i = 0; i < 64; i++) {
-        char p[560];
-        snprintf(p, sizeof(p), "%s/%02d", dir, i);
-        struct stat st;
-        if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) break;
-        s->part_sizes[i] = (uint64_t)st.st_size;
-        s->part_offsets[i] = off;
-        off += (uint64_t)st.st_size;
-        s->part_count++;
-    }
-    s->part_offsets[s->part_count] = off;
-    s->total_size = off;
-    if (s->part_count == 0) {
-        free(s);
-        return NULL;
-    }
-    return s;
-}
-
-static uLong ZCALLBACK sz_read(voidpf opaque, voidpf stream, void *buf, uLong size) {
-    (void)opaque;
-    SplitZipStream *s = (SplitZipStream *)stream;
-    if (!s || s->pos >= s->total_size || size == 0) return 0;
-
-    uint8_t *dst = (uint8_t *)buf;
-    uLong total_read = 0;
-    while (total_read < size && s->pos < s->total_size) {
-        int idx = 0;
-        while (idx + 1 < s->part_count && s->pos >= s->part_offsets[idx + 1]) idx++;
-        if (s->open_idx != idx) {
-            if (s->fp) fclose(s->fp);
-            char p[560];
-            snprintf(p, sizeof(p), "%s/%02d", s->dir, idx);
-            s->fp = fopen(p, "rb");
-            if (!s->fp) break;
-            s->open_idx = idx;
-        }
-        uint64_t rel = s->pos - s->part_offsets[idx];
-        fseeko(s->fp, (off_t)rel, SEEK_SET);
-        uint64_t avail = s->part_sizes[idx] - rel;
-        size_t want = (size - total_read < avail) ? (size - total_read) : (size_t)avail;
-        size_t got = fread(dst + total_read, 1, want, s->fp);
-        if (got == 0) break;
-        total_read += (uLong)got;
-        s->pos += got;
-    }
-    return total_read;
-}
-
-static ZPOS64_T ZCALLBACK sz_tell64(voidpf opaque, voidpf stream) {
-    (void)opaque;
-    SplitZipStream *s = (SplitZipStream *)stream;
-    return s ? (ZPOS64_T)s->pos : 0;
-}
-
-static long ZCALLBACK sz_seek64(voidpf opaque, voidpf stream, ZPOS64_T offset, int origin) {
-    (void)opaque;
-    SplitZipStream *s = (SplitZipStream *)stream;
-    if (!s) return -1;
-    int64_t target = 0;
-    if (origin == ZLIB_FILEFUNC_SEEK_SET) target = (int64_t)offset;
-    else if (origin == ZLIB_FILEFUNC_SEEK_CUR) target = (int64_t)s->pos + (int64_t)offset;
-    else if (origin == ZLIB_FILEFUNC_SEEK_END) target = (int64_t)s->total_size + (int64_t)offset;
-    else return -1;
-    if (target < 0 || (uint64_t)target > s->total_size) return -1;
-    s->pos = (uint64_t)target;
-    return 0;
-}
-
-static int ZCALLBACK sz_close(voidpf opaque, voidpf stream) {
-    (void)opaque;
-    SplitZipStream *s = (SplitZipStream *)stream;
-    if (!s) return 0;
-    if (s->fp) fclose(s->fp);
-    free(s);
-    return 0;
-}
-
-static int ZCALLBACK sz_error(voidpf opaque, voidpf stream) {
-    (void)opaque; (void)stream;
-    return 0;
-}
-
-static unzFile open_zip_auto(const char *zip_path) {
-    struct stat st;
-    if (stat(zip_path, &st) == 0 && S_ISDIR(st.st_mode)) {
-        zlib_filefunc64_def ff;
-        memset(&ff, 0, sizeof(ff));
-        ff.zopen64_file = sz_open64;
-        ff.zread_file = sz_read;
-        ff.ztell64_file = sz_tell64;
-        ff.zseek64_file = sz_seek64;
-        ff.zclose_file = sz_close;
-        ff.zerror_file = sz_error;
-        return unzOpen2_64(zip_path, &ff);
-    }
-    return unzOpen64(zip_path);
-}
 
 bool ensure_dir_recursive(const char *dir_path) {
     if (!dir_path || !*dir_path) return false;
@@ -144,7 +22,6 @@ bool ensure_dir_recursive(const char *dir_path) {
     }
 
     char *p = tmp;
-    // Skip sdmc:/ prefix
     if (strncmp(p, "sdmc:/", 6) == 0) {
         p += 6;
     } else if (*p == '/') {
@@ -182,12 +59,20 @@ static bool is_safe_zip_entry(const char *name) {
     return true;
 }
 
+static bool is_macos_junk(const char *entry) {
+    if (strncmp(entry, "__MACOSX/", 9) == 0 || strstr(entry, "/__MACOSX/") != NULL) return true;
+    const char *base = strrchr(entry, '/');
+    base = base ? (base + 1) : entry;
+    if (strncmp(base, "._", 2) == 0) return true;
+    if (strcmp(base, ".DS_Store") == 0) return true;
+    return false;
+}
+
 static void strip_extension(const char *name, char *out, size_t out_len) {
     strncpy(out, name, out_len - 1);
     out[out_len - 1] = '\0';
     char *dot = strrchr(out, '.');
     if (dot && dot != out) *dot = '\0';
-    // Sanitize characters not valid on FAT32
     for (char *p = out; *p; p++) {
         if (*p == '/' || *p == '\\' || *p == ':' || *p == '*' ||
             *p == '?' || *p == '"' || *p == '<' || *p == '>' || *p == '|') {
@@ -203,22 +88,37 @@ static bool is_sd_root_folder_name(const char *top) {
            strcasecmp(top, "retroarch") == 0 ||
            strcasecmp(top, "roms") == 0 ||
            strcasecmp(top, "bootloader") == 0 ||
-           strcasecmp(top, "hbmenu") == 0;
+           strcasecmp(top, "hbmenu") == 0 ||
+           strcasecmp(top, "themes") == 0 ||
+           strcasecmp(top, "games") == 0 ||
+           strcasecmp(top, "SaltySD") == 0 ||
+           strcasecmp(top, "Nintendo") == 0 ||
+           strcasecmp(top, "emuMMC") == 0 ||
+           strcasecmp(top, "payloads") == 0;
 }
 
-static void decide_extract_base_dir(unzFile uf,
-                                    const char *original_name,
-                                    ExtractMode mode,
-                                    char *out_dir,
-                                    size_t out_len) {
+static void analyze_zip_layout(unzFile uf,
+                               const char *original_name,
+                               ExtractMode mode,
+                               char *out_base_dir,
+                               size_t out_base_len,
+                               char *out_strip_prefix,
+                               size_t out_strip_len) {
+    out_strip_prefix[0] = '\0';
+
     if (mode == EXTRACT_MODE_SD_ROOT) {
-        snprintf(out_dir, out_len, "sdmc:/");
+        snprintf(out_base_dir, out_base_len, "sdmc:/");
         return;
     }
 
-    bool has_sd_root_dir = false;
+    bool has_top_sd_root_dir = false;
     bool all_in_single_top_dir = true;
     char single_top[256] = {0};
+
+    // Second-level inspection (inside single_top/)
+    bool second_level_has_sd_root = false;
+    bool second_level_has_nsp = false;
+    bool any_root_nsp = false;
 
     if (unzGoToFirstFile(uf) == UNZ_OK) {
         do {
@@ -227,16 +127,17 @@ static void decide_extract_base_dir(unzFile uf,
             if (unzGetCurrentFileInfo64(uf, &info, entry, sizeof(entry), NULL, 0, NULL, 0) != UNZ_OK) {
                 break;
             }
-            if (!is_safe_zip_entry(entry)) continue;
-
-            // Normalize backslashes for inspection
             for (char *q = entry; *q; q++) {
                 if (*q == '\\') *q = '/';
+            }
+            if (!is_safe_zip_entry(entry) || is_macos_junk(entry)) continue;
+
+            if (has_extension_ci(entry, ".nsp")) {
+                any_root_nsp = true;
             }
 
             char *slash = strchr(entry, '/');
             if (!slash) {
-                // File at root of ZIP
                 all_in_single_top_dir = false;
             } else {
                 size_t tlen = (size_t)(slash - entry);
@@ -246,25 +147,70 @@ static void decide_extract_base_dir(unzFile uf,
                 top[tlen] = '\0';
 
                 if (is_sd_root_folder_name(top)) {
-                    has_sd_root_dir = true;
+                    has_top_sd_root_dir = true;
                 }
                 if (single_top[0] == '\0') {
                     strcpy(single_top, top);
                 } else if (strcmp(single_top, top) != 0) {
                     all_in_single_top_dir = false;
                 }
+
+                // Check second level inside top/
+                const char *after = slash + 1;
+                if (*after != '\0') {
+                    if (has_extension_ci(after, ".nsp")) {
+                        second_level_has_nsp = true;
+                    }
+                    const char *slash2 = strchr(after, '/');
+                    if (slash2) {
+                        size_t l2 = (size_t)(slash2 - after);
+                        if (l2 > 0 && l2 < 128) {
+                            char sub[128];
+                            memcpy(sub, after, l2);
+                            sub[l2] = '\0';
+                            if (is_sd_root_folder_name(sub)) {
+                                second_level_has_sd_root = true;
+                            }
+                        }
+                    }
+                }
             }
         } while (unzGoToNextFile(uf) == UNZ_OK);
     }
 
-    if (mode == EXTRACT_MODE_AUTO && has_sd_root_dir) {
-        snprintf(out_dir, out_len, "sdmc:/");
-    } else if (all_in_single_top_dir && single_top[0] != '\0') {
-        snprintf(out_dir, out_len, "sdmc:/switch");
+    if (mode == EXTRACT_MODE_AUTO) {
+        if (has_top_sd_root_dir) {
+            // Top level already contains switch/, retroarch/, atmosphere/, etc.
+            snprintf(out_base_dir, out_base_len, "sdmc:/");
+            return;
+        }
+        if (all_in_single_top_dir && single_top[0] != '\0') {
+            if (second_level_has_sd_root || second_level_has_nsp) {
+                // OQB-updater wrapper strip! e.g. "Pokemon Alpha Sapphire/switch/..." -> "sdmc:/switch/..."
+                snprintf(out_strip_prefix, out_strip_len, "%s/", single_top);
+                snprintf(out_base_dir, out_base_len, "sdmc:/");
+                return;
+            }
+            // Single folder port like "MyPort/MyPort.nro" -> "sdmc:/switch/MyPort/MyPort.nro"
+            snprintf(out_base_dir, out_base_len, "sdmc:/switch");
+            return;
+        }
+        if (any_root_nsp) {
+            // Loose files + NSP at root -> extract to sdmc:/switch/<zip>/ (NSP gets installed & deleted)
+            char folder[192];
+            strip_extension(original_name, folder, sizeof(folder));
+            snprintf(out_base_dir, out_base_len, "sdmc:/switch/%s", folder);
+            return;
+        }
+    }
+
+    // Default / EXTRACT_MODE_SWITCH_DIR
+    if (all_in_single_top_dir && single_top[0] != '\0' && !has_top_sd_root_dir) {
+        snprintf(out_base_dir, out_base_len, "sdmc:/switch");
     } else {
         char folder[192];
         strip_extension(original_name, folder, sizeof(folder));
-        snprintf(out_dir, out_len, "sdmc:/switch/%s", folder);
+        snprintf(out_base_dir, out_base_len, "sdmc:/switch/%s", folder);
     }
 }
 
@@ -273,11 +219,12 @@ bool extract_switch_zip(const char *zip_path,
                         ExtractMode mode,
                         ZipProgressCb progress_cb,
                         void *userdata,
-                        char *out_target_dir,
-                        size_t out_target_dir_len,
+                        ZipExtractResult *out_result,
                         char *err_buf,
                         size_t err_len) {
-    unzFile uf = open_zip_auto(zip_path);
+    if (out_result) memset(out_result, 0, sizeof(*out_result));
+
+    unzFile uf = unzOpen64(zip_path);
     if (!uf) {
         snprintf(err_buf, err_len, "Falha ao abrir ZIP (arquivo corrompido ou formato invalido)");
         return false;
@@ -290,11 +237,13 @@ bool extract_switch_zip(const char *zip_path,
         return false;
     }
 
-    char base_dir[384];
-    decide_extract_base_dir(uf, original_name, mode, base_dir, sizeof(base_dir));
-    if (out_target_dir && out_target_dir_len > 0) {
-        strncpy(out_target_dir, base_dir, out_target_dir_len - 1);
-        out_target_dir[out_target_dir_len - 1] = '\0';
+    char base_dir[384] = {0};
+    char strip_prefix[256] = {0};
+    analyze_zip_layout(uf, original_name, mode, base_dir, sizeof(base_dir), strip_prefix, sizeof(strip_prefix));
+
+    if (out_result) {
+        snprintf(out_result->target_dir, sizeof(out_result->target_dir), "%s", base_dir);
+        snprintf(out_result->stripped_wrapper, sizeof(out_result->stripped_wrapper), "%s", strip_prefix);
     }
 
     if (strcmp(base_dir, "sdmc:/") != 0) {
@@ -315,26 +264,34 @@ bool extract_switch_zip(const char *zip_path,
         return false;
     }
 
+    size_t strip_len = strlen(strip_prefix);
     uint32_t current = 0;
     uint32_t total = (uint32_t)ginfo.number_entry;
     bool ok = true;
 
     do {
         current++;
-        char entry[512];
+        char raw_entry[512];
         unz_file_info64 info;
-        if (unzGetCurrentFileInfo64(uf, &info, entry, sizeof(entry), NULL, 0, NULL, 0) != UNZ_OK) {
+        if (unzGetCurrentFileInfo64(uf, &info, raw_entry, sizeof(raw_entry), NULL, 0, NULL, 0) != UNZ_OK) {
             snprintf(err_buf, err_len, "Erro ao ler entrada #%u do ZIP", current);
             ok = false;
             break;
         }
 
-        // Normalize backslashes
-        for (char *q = entry; *q; q++) {
+        for (char *q = raw_entry; *q; q++) {
             if (*q == '\\') *q = '/';
         }
 
-        if (!is_safe_zip_entry(entry)) {
+        if (!is_safe_zip_entry(raw_entry) || is_macos_junk(raw_entry)) {
+            continue;
+        }
+
+        const char *entry = raw_entry;
+        if (strip_len > 0 && strncmp(raw_entry, strip_prefix, strip_len) == 0) {
+            entry = raw_entry + strip_len;
+        }
+        if (*entry == '\0') {
             continue;
         }
 
@@ -355,7 +312,6 @@ bool extract_switch_zip(const char *zip_path,
             continue;
         }
 
-        // Create parent dir for file
         char *last_slash = strrchr(full_path, '/');
         if (last_slash) {
             *last_slash = '\0';
@@ -394,6 +350,24 @@ bool extract_switch_zip(const char *zip_path,
         fclose(out);
         unzCloseCurrentFile(uf);
         if (!ok) break;
+
+        if (out_result) {
+            out_result->files_extracted++;
+            // Track extracted .nro (prefer /switch/ path)
+            if (has_extension_ci(full_path, ".nro")) {
+                bool is_in_switch = (strncmp(full_path, "sdmc:/switch/", 13) == 0);
+                if (out_result->extracted_nro[0] == '\0' ||
+                    (is_in_switch && strncmp(out_result->extracted_nro, "sdmc:/switch/", 13) != 0)) {
+                    snprintf(out_result->extracted_nro, sizeof(out_result->extracted_nro), "%s", full_path);
+                }
+            }
+            // Track extracted .nsp (forwarder / port NSP)
+            if (has_extension_ci(full_path, ".nsp")) {
+                if (out_result->extracted_nsp[0] == '\0') {
+                    snprintf(out_result->extracted_nsp, sizeof(out_result->extracted_nsp), "%s", full_path);
+                }
+            }
+        }
     } while (unzGoToNextFile(uf) == UNZ_OK);
 
     free(buf);

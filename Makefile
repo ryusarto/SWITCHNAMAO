@@ -18,13 +18,14 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET      := SwitchNaMaoPorts
 BUILD       := build
-SOURCES     := source third_party
+SOURCES     := source source/forwarder third_party
 DATA        := data
-INCLUDES    := source third_party
+INCLUDES    := include source third_party
+ROMFS       := romfs
 
 APP_TITLE   := Switch Na Mão Ports
 APP_AUTHOR  := Ryusarto
-APP_VERSION := 1.2.0
+APP_VERSION := 2.0.0
 
 #---------------------------------------------------------------------------------
 # Compiler & Linker options
@@ -37,7 +38,7 @@ CFLAGS := -g -Wall -O2 -ffunction-sections \
 
 CFLAGS += $(INCLUDE) -Wno-unused-function -Wno-format-truncation
 
-CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
+CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++20
 ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 

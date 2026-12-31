@@ -16,10 +16,11 @@
 - **Download em Streaming com Retomada:**
   - Grava direto no SD com buffer de 256 KB (`.part`), retomando de onde parou caso o Wi-Fi oscile ou você cancele com `B`.
   - Validação prévia de espaço livre no SD e limite de 4 GB do FAT32.
-- **Instalação Automática Inteligente:**
-  - **`.zip`:** detecta automaticamente se o pacote vai na raiz `sdmc:/` (quando contém `switch/`, `atmosphere/`, `config/`, `retroarch/`, `roms/`), em `sdmc:/switch/` (quando possui uma única pasta raiz) ou em `sdmc:/switch/<nome_do_zip>/` (arquivos soltos), removendo o `.zip` temporário após extrair.
-  - **`.nro`:** move automaticamente para `sdmc:/switch/<nome>/<nome>.nro`.
-  - **Outros formatos:** ficam salvos intactos em `sdmc:/switch/SwitchNaMaoPorts/downloads/`.
+- **Instalação Automática Direto na Home do Switch (estilo OQB-updater + PortNX):**
+  - **Extração inteligente com strip de wrapper:** se o `.zip` vier dentro de uma pasta envoltório (ex.: `Pokemon Alpha Sapphire/switch/...` ou `NomeDoPort/retroarch/...`), remove automaticamente a pasta envoltório e extrai direto na raiz `sdmc:/` para o jogo nunca crashar por caminho errado.
+  - **Forwarder automático para `.nro`:** quando o pacote instala um `.nro`, lê nome/autor/ícone do `.nro` e cria/instala o ícone direto no **menu HOME do Switch** usando `splCrypto` + `nx-hbloader` embutido em `romfs:/hbl/` + `ncm` + `ns` (baseado em `sphaira` / `OQB-updater`, sem precisar de `prod.keys`).
+  - **Instalador nativo de `.nsp`:** quando o pacote traz um `.nsp` (dentro do `.zip` ou direto no Gofile), instala os NCAs + ticket (`.tik`/`.cert`) + CNMT diretamente no cartão SD e registra no **menu HOME do Switch** via `ncm` + `es` + `ns` (removendo o `.nsp` temporário depois).
+  - **Créditos:** módulo de forwarder e `nx-hbloader` baseados nos projetos open-source `sphaira` (GPLv3), `OQB-updater` e `PortNX`.
 
 ---
 

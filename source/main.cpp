@@ -1,36 +1,38 @@
 #include "gofile.h"
 #include "zip_extract.h"
 #include "gfx.h"
+#include "home_installer.hpp"
 #include "logo_bin.h"
 
 #include <switch.h>
 
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
-#include <time.h>
 #include <unistd.h>
 
 #define MAX_NAV_DEPTH     16
 #define LIST_VISIBLE_ROWS 7
 
-// Gofile Dark Navy Palette (matched to gofile.io)
-#define COL_BG          gfx_rgb(15, 23, 42)   // #0F172A deep navy canvas
-#define COL_SIDEBAR     gfx_rgb(20, 29, 49)   // #141D31 left rail
-#define COL_CARD        gfx_rgb(27, 38, 60)   // #1B263C elevated card
-#define COL_CARD_HOVER  gfx_rgb(36, 51, 80)   // #243350 selected row
-#define COL_BORDER      gfx_rgb(47, 63, 94)   // #2F3F5E subtle 1px border
-#define COL_BORDER_SEL  gfx_rgb(59, 130, 246) // #3B82F6 active accent border
-#define COL_BTN         gfx_rgb(38, 52, 78)   // #26344E pill button
-#define COL_BTN_SEL     gfx_rgb(37, 99, 235)  // #2563EB selected download button
-#define COL_TEXT        gfx_rgb(241, 245, 249)// #F1F5F9 primary white
-#define COL_MUTED       gfx_rgb(148, 163, 184)// #94A3B8 secondary slate
-#define COL_AMBER       gfx_rgb(245, 197, 24) // #F5C518 Gofile folder/zip yellow
-#define COL_RED         gfx_rgb(239, 68, 68)  // #EF4444 alert red
-#define COL_GREEN       gfx_rgb(34, 197, 94)  // #22C55E success green
+// Gofile Dark Navy Palette
+#define COL_BG          gfx_rgb(15, 23, 42)
+#define COL_SIDEBAR     gfx_rgb(20, 29, 49)
+#define COL_CARD        gfx_rgb(27, 38, 60)
+#define COL_CARD_HOVER  gfx_rgb(36, 51, 80)
+#define COL_BORDER      gfx_rgb(47, 63, 94)
+#define COL_BORDER_SEL  gfx_rgb(59, 130, 246)
+#define COL_BTN         gfx_rgb(38, 52, 78)
+#define COL_BTN_SEL     gfx_rgb(37, 99, 235)
+#define COL_TEXT        gfx_rgb(241, 245, 249)
+#define COL_MUTED       gfx_rgb(148, 163, 184)
+#define COL_AMBER       gfx_rgb(245, 197, 24)
+#define COL_RED         gfx_rgb(239, 68, 68)
+#define COL_GREEN       gfx_rgb(34, 197, 94)
 #define COL_OVERLAY     gfx_rgba(7, 11, 22, 200)
 
 typedef struct {
@@ -43,11 +45,11 @@ typedef struct {
 static PadState g_pad;
 static NavFrame g_nav_stack[MAX_NAV_DEPTH];
 static int g_nav_depth = 0;
-static GofileListing g_listing = {0};
+static GofileListing g_listing = {};
 static ExtractMode g_extract_mode = EXTRACT_MODE_AUTO;
 static char g_status_msg[256] = "Pronto";
 static bool g_is_applet_mode = false;
-static GfxImage g_logo = {0};
+static GfxImage g_logo = {};
 
 static void format_bytes(uint64_t bytes, char *out, size_t out_len) {
     if (bytes >= (1ULL << 30)) {
@@ -89,28 +91,26 @@ static uint64_t get_sd_free_bytes(void) {
 
 static const char *extract_mode_label(ExtractMode m) {
     switch (m) {
-        case EXTRACT_MODE_AUTO:       return "Auto";
-        case EXTRACT_MODE_SWITCH_DIR: return "/switch/";
-        case EXTRACT_MODE_SD_ROOT:    return "Raiz SD";
-        default:                      return "Auto";
+        case EXTRACT_MODE_AUTO:       return "Auto + Home";
+        case EXTRACT_MODE_SWITCH_DIR: return "/switch/ + Home";
+        case EXTRACT_MODE_SD_ROOT:    return "Raiz SD + Home";
+        default:                      return "Auto + Home";
     }
 }
 
 static void draw_chrome(void) {
     gfx_clear(COL_BG);
 
-    // Left Sidebar (Gofile rail)
+    // Left Sidebar
     gfx_rect(0, 0, 76, GFX_H, COL_SIDEBAR);
     gfx_vline(76, 0, GFX_H, COL_BORDER);
 
-    // Logo in top-left sidebar
     if (g_logo.pixels) {
         gfx_draw_image_scaled_circle(&g_logo, 14, 16, 48);
     } else {
         gfx_circle(38, 40, 22, COL_BTN_SEL);
     }
 
-    // Minimalist sidebar icons matching Gofile
     gfx_rounded_rect(18, 92, 40, 40, 20, COL_CARD);
     gfx_icon_folder(28, 102, 20, COL_AMBER);
     gfx_icon_download(28, 160, 20, COL_MUTED);
@@ -134,16 +134,14 @@ static void draw_chrome(void) {
         gfx_text(wx + 12, 23, 15.0f, gfx_rgb(254, 202, 202), warn);
     }
 
-    // Gofile Hero Folder Card
+    // Hero Folder Card
     int cx = 104, cy = 62, cw = GFX_W - 132, ch = 84;
     gfx_rounded_rect(cx, cy, cw, ch, 12, COL_CARD);
     gfx_rounded_rect_outline(cx, cy, cw, ch, 12, 1, COL_BORDER);
 
-    // Folder icon box
     gfx_rounded_rect(cx + 18, cy + 16, 48, 48, 10, COL_BG);
     gfx_icon_folder(cx + 30, cy + 28, 24, COL_AMBER);
 
-    // Folder title + stats
     const char *fname = g_listing.folder_name[0] ? g_listing.folder_name : "Port";
     gfx_text_clipped(cx + 80, cy + 14, 520, 22.0f, COL_TEXT, fname);
 
@@ -152,19 +150,17 @@ static void draw_chrome(void) {
              GOFILE_ROOT_CONTENT_ID, g_listing.count, gofile_get_wt_mode_label());
     gfx_text_clipped(cx + 80, cy + 40, 760, 15.0f, COL_MUTED, sub);
 
-    // "public" pill badge
-    gfx_rounded_rect(cx + 80, cy + 60, 62, 18, 9, COL_BG);
-    gfx_text(cx + 90, cy + 61, 13.0f, COL_MUTED, "public");
+    gfx_rounded_rect(cx + 80, cy + 60, 168, 18, 9, COL_BG);
+    gfx_text(cx + 90, cy + 61, 13.0f, COL_GREEN, "Auto-Install na Home");
 
-    // Right side extraction mode pill
     char mode_lbl[64];
-    snprintf(mode_lbl, sizeof(mode_lbl), "[Y] Extração: %s", extract_mode_label(g_extract_mode));
+    snprintf(mode_lbl, sizeof(mode_lbl), "[Y] Modo: %s", extract_mode_label(g_extract_mode));
     int mw = gfx_text_width(mode_lbl, 15.0f);
     gfx_rounded_rect(cx + cw - mw - 36, cy + 26, mw + 22, 32, 8, COL_BTN);
     gfx_rounded_rect_outline(cx + cw - mw - 36, cy + 26, mw + 22, 32, 8, 1, COL_BORDER);
     gfx_text(cx + cw - mw - 25, cy + 33, 15.0f, COL_TEXT, mode_lbl);
 
-    // Toolbar strip (matching Gofile search/action bar)
+    // Toolbar strip
     int ty = 158, th = 40;
     gfx_rounded_rect(cx, ty, cw, th, 10, COL_CARD);
     gfx_rounded_rect_outline(cx, ty, cw, th, 10, 1, COL_BORDER);
@@ -211,21 +207,21 @@ static void draw_listing(void) {
                 gfx_hline(lx + 16, ry - 2, lw - 32, gfx_rgba(47, 63, 94, 120));
             }
 
-            // Icon (yellow folder or zip, slate file)
             bool is_zip = has_extension_ci(it->name, ".zip");
+            bool is_nsp = has_extension_ci(it->name, ".nsp");
             bool is_rar = has_extension_ci(it->name, ".rar") || has_extension_ci(it->name, ".7z");
             if (it->is_folder) {
                 gfx_icon_folder(lx + 24, ry + 18, 24, COL_AMBER);
             } else if (is_zip) {
                 gfx_icon_file(lx + 24, ry + 16, 26, COL_AMBER, true);
+            } else if (is_nsp) {
+                gfx_icon_file(lx + 24, ry + 16, 26, COL_GREEN, false);
             } else {
                 gfx_icon_file(lx + 24, ry + 16, 26, is_rar ? gfx_rgb(168, 181, 200) : COL_MUTED, is_rar);
             }
 
-            // Filename
             gfx_text_clipped(lx + 64, ry + 9, lw - 250, 19.0f, COL_TEXT, it->name);
 
-            // Metadata subtitle (Date + Size)
             char meta[160];
             if (it->is_folder) {
                 snprintf(meta, sizeof(meta), "Pasta");
@@ -244,7 +240,6 @@ static void draw_listing(void) {
             gfx_text_clipped(lx + 64, ry + 34, lw - 250, 15.0f,
                              (it->size >= 4294967295ULL) ? gfx_rgb(251, 191, 36) : COL_MUTED, meta);
 
-            // Right pill button (Download / Abrir) matching Gofile
             int bw = 126, bh = 32;
             int bx = lx + lw - bw - 22;
             int by = ry + 14;
@@ -252,13 +247,12 @@ static void draw_listing(void) {
             gfx_rounded_rect_outline(bx, by, bw, bh, 8, 1, sel ? COL_BORDER_SEL : COL_BORDER);
             if (!it->is_folder) {
                 gfx_icon_download(bx + 12, by + 8, 16, COL_TEXT);
-                gfx_text(bx + 34, by + 7, 16.0f, COL_TEXT, "Download");
+                gfx_text(bx + 34, by + 7, 16.0f, COL_TEXT, "Instalar");
             } else {
                 gfx_text_centered(bx + bw / 2, by + 7, 16.0f, COL_TEXT, "Abrir");
             }
         }
 
-        // Scrollbar indicator if needed
         if (g_listing.count > LIST_VISIBLE_ROWS) {
             int track_h = lh - 24;
             int thumb_h = (int)((track_h * LIST_VISIBLE_ROWS) / g_listing.count);
@@ -268,10 +262,9 @@ static void draw_listing(void) {
         }
     }
 
-    // Bottom footer hints
     const char *footer = (g_nav_depth > 0)
-        ? "[A] Baixar / Abrir    [B] Voltar pasta    [X] Atualizar    [Y] Modo Extração    [+] Sair"
-        : "[A] Baixar / Abrir    [X] Atualizar    [Y] Modo Extração    [L/R] Pular 10    [+] Sair";
+        ? "[A] Baixar e Instalar na Home    [B] Voltar pasta    [X] Atualizar    [Y] Modo    [+] Sair"
+        : "[A] Baixar e Instalar na Home    [X] Atualizar    [Y] Modo    [L/R] Pular 10    [+] Sair";
     gfx_text(104, GFX_H - 30, 15.0f, COL_MUTED, footer);
 
     gfx_end_frame();
@@ -283,7 +276,7 @@ static void draw_modal(const char *title, const char *line1, const char *line2,
     draw_chrome();
     gfx_rect(0, 0, GFX_W, GFX_H, COL_OVERLAY);
 
-    int mw = 680, mh = 250;
+    int mw = 700, mh = 255;
     int mx = (GFX_W - mw) / 2;
     int my = (GFX_H - mh) / 2;
 
@@ -327,7 +320,7 @@ static bool load_current_folder(bool force_session_refresh) {
         }
     }
 
-    GofileListing next = {0};
+    GofileListing next = {};
     if (!gofile_list_folder(cur->id, &next, err, sizeof(err))) {
         snprintf(g_status_msg, sizeof(g_status_msg), "Erro: %s", err);
         return false;
@@ -369,7 +362,7 @@ static bool on_download_progress(uint64_t downloaded, uint64_t total, double spe
     format_bytes((uint64_t)(speed_bps > 0 ? speed_bps : 0), sp_s, sizeof(sp_s));
     snprintf(line2, sizeof(line2), "%.1f%%   •   %s / %s   •   %s/s", pct, dl_s, tot_s, sp_s);
 
-    draw_modal("Baixando do Gofile...", ui->filename, line2, pct,
+    draw_modal("Etapa 1/3 — Baixando do Gofile...", ui->filename, line2, pct,
                COL_BORDER_SEL, "Aperte [B] para cancelar (retoma de onde parou depois)");
     return true;
 }
@@ -385,7 +378,7 @@ static void on_zip_progress(uint32_t current, uint32_t total, const char *filena
     double pct = (total > 0) ? ((double)current * 100.0 / (double)total) : 0.0;
     char l1[64];
     snprintf(l1, sizeof(l1), "Arquivo %u de %u (%.0f%%)", current, total, pct);
-    draw_modal("Extraindo ZIP para o SD...", l1, filename ? filename : "", pct, COL_AMBER, "");
+    draw_modal("Etapa 2/3 — Extraindo arquivos para o SD...", l1, filename ? filename : "", pct, COL_AMBER, "");
 }
 
 static void wait_modal(const char *title, const char *line1, const char *line2, bool is_error) {
@@ -414,34 +407,45 @@ static void install_single_nro(const char *downloaded_path, const char *filename
     snprintf(final_path, sizeof(final_path), "%s/%s", dir_path, filename);
     unlink(final_path);
 
-    if (rename(downloaded_path, final_path) == 0) {
-        char info[512];
-        snprintf(info, sizeof(info), "Instalado em: %s", final_path);
-        wait_modal("Port (.nro) instalado com sucesso!", info,
-                   "Já aparece pronto no Homebrew Menu.", false);
-        snprintf(g_status_msg, sizeof(g_status_msg), "Instalado: %s", filename);
-    } else {
+    if (rename(downloaded_path, final_path) != 0) {
         char err[256];
         snprintf(err, sizeof(err), "Erro ao mover .nro: %s", strerror(errno));
         wait_modal("Erro ao instalar .nro", err, downloaded_path, true);
+        return;
     }
-}
 
-static void remove_download_artifact(const char *path) {
-    struct stat st;
-    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
-        for (int i = 0; i < 64; i++) {
-            char p[560];
-            snprintf(p, sizeof(p), "%s/%02d", path, i);
-            if (unlink(p) != 0) break;
-        }
-        rmdir(path);
+    std::string fwd_name, fwd_err;
+    bool fwd_ok = installNroForwarderToHome(
+        final_path,
+        [](int step, int total, const std::string& lbl) {
+            double pct = (total > 0) ? (static_cast<double>(step) * 100.0 / total) : 0.0;
+            draw_modal("Etapa 3/3 — Criando ícone na Home...", lbl.c_str(),
+                       "Instalando forwarder no menu HOME do Switch...", pct, COL_GREEN, "");
+        },
+        fwd_name, fwd_err);
+
+    if (fwd_ok) {
+        char info[512];
+        snprintf(info, sizeof(info), "Port '%s' pronto na Home e no Homebrew Menu!", fwd_name.c_str());
+        wait_modal("Pronto para jogar na Home!", info,
+                   "Volte para o menu HOME do Switch para abrir direto.", false);
+        snprintf(g_status_msg, sizeof(g_status_msg), "Instalado na Home: %s", fwd_name.c_str());
     } else {
-        unlink(path);
+        char info[512];
+        snprintf(info, sizeof(info), "Salvo em: %s", final_path);
+        wait_modal("Port (.nro) instalado no Homebrew Menu", info, fwd_err.c_str(), false);
+        snprintf(g_status_msg, sizeof(g_status_msg), "Instalado (.nro): %s", filename);
     }
 }
 
 static void handle_download_item(const GofileItem *item) {
+    if (item->size >= 4294967295ULL) {
+        wait_modal("Arquivo maior que 4 GB (limite FAT32)",
+                   "Cartões FAT32 não suportam salvar um único arquivo acima de 4 GB.",
+                   "Para arquivos >4 GB, baixe pelo PC ou instale via USB/DBI.", true);
+        return;
+    }
+
     uint64_t free_bytes = get_sd_free_bytes();
     uint64_t needed = has_extension_ci(item->name, ".zip") ? (item->size * 2) : item->size;
     if (free_bytes > 0 && item->size > 0 && free_bytes < needed) {
@@ -463,7 +467,7 @@ static void handle_download_item(const GofileItem *item) {
 
     if (!gofile_download_file(item, dl_path, on_download_progress, &ui, &cancelled, err, sizeof(err))) {
         if (cancelled) {
-            snprintf(g_status_msg, sizeof(g_status_msg), "Download cancelado (progresso salvo para retomar).");
+            snprintf(g_status_msg, sizeof(g_status_msg), "Download cancelado (progresso salvo em .part).");
         } else {
             wait_modal("Erro no download", err, "Tente novamente com [A] ou atualize com [X].", true);
             snprintf(g_status_msg, sizeof(g_status_msg), "Erro: %s", err);
@@ -473,21 +477,91 @@ static void handle_download_item(const GofileItem *item) {
 
     if (has_extension_ci(item->name, ".zip")) {
         u64 zip_tick = 0;
-        char target_dir[384] = {0};
-        if (extract_switch_zip(dl_path, item->name, g_extract_mode,
-                               on_zip_progress, &zip_tick,
-                               target_dir, sizeof(target_dir),
-                               err, sizeof(err))) {
-            remove_download_artifact(dl_path);
-            char info[448];
-            snprintf(info, sizeof(info), "Extraído em: %s", target_dir);
-            wait_modal("Port baixado e instalado!", info,
-                       "Arquivos temporários removidos. Já pronto no Homebrew Menu.", false);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Instalado: %s", item->name);
-        } else {
+        ZipExtractResult xres = {};
+        if (!extract_switch_zip(dl_path, item->name, g_extract_mode,
+                                on_zip_progress, &zip_tick,
+                                &xres, err, sizeof(err))) {
             wait_modal("Erro ao extrair ZIP", err,
-                       "Download mantido em /switch/SwitchNaMaoPorts/downloads/", true);
+                       "ZIP mantido em /switch/SwitchNaMaoPorts/downloads/", true);
             snprintf(g_status_msg, sizeof(g_status_msg), "Erro ZIP: %s", err);
+            return;
+        }
+        unlink(dl_path);
+
+        // Step 3: Make it playable directly on the Switch HOME Menu!
+        if (xres.extracted_nsp[0] != '\0') {
+            std::string nsp_err;
+            bool nsp_ok = installNspToHome(
+                xres.extracted_nsp,
+                [](int step, int total, const std::string& lbl) {
+                    double pct = (total > 0) ? (static_cast<double>(step) * 100.0 / total) : 0.0;
+                    draw_modal("Etapa 3/3 — Instalando NSP na Home...", lbl.c_str(),
+                               "Registrando jogo/forwarder no menu HOME do Switch...", pct, COL_GREEN, "");
+                },
+                nsp_err);
+
+            if (nsp_ok) {
+                unlink(xres.extracted_nsp); // Clean up temporary .nsp after Home installation
+                char info[512];
+                snprintf(info, sizeof(info), "Arquivos extraídos em %s + NSP instalado na Home!", xres.target_dir);
+                wait_modal("Port pronto para jogar na Home!", info,
+                           "Volte para o menu HOME do Switch — o jogo já está lá!", false);
+                snprintf(g_status_msg, sizeof(g_status_msg), "Pronto na Home: %s", item->name);
+            } else {
+                wait_modal("Arquivos extraídos, mas falha ao instalar NSP",
+                           nsp_err.c_str(), xres.extracted_nsp, true);
+                snprintf(g_status_msg, sizeof(g_status_msg), "Erro NSP: %s", nsp_err.c_str());
+            }
+        } else if (xres.extracted_nro[0] != '\0') {
+            std::string fwd_name, fwd_err;
+            bool fwd_ok = installNroForwarderToHome(
+                xres.extracted_nro,
+                [](int step, int total, const std::string& lbl) {
+                    double pct = (total > 0) ? (static_cast<double>(step) * 100.0 / total) : 0.0;
+                    draw_modal("Etapa 3/3 — Criando ícone na Home...", lbl.c_str(),
+                               "Instalando forwarder no menu HOME do Switch...", pct, COL_GREEN, "");
+                },
+                fwd_name, fwd_err);
+
+            if (fwd_ok) {
+                char info[512];
+                snprintf(info, sizeof(info), "Port '%s' extraído e instalado na Home!", fwd_name.c_str());
+                wait_modal("Port pronto para jogar na Home!", info,
+                           "Volte para o menu HOME do Switch — o ícone já está lá!", false);
+                snprintf(g_status_msg, sizeof(g_status_msg), "Pronto na Home: %s", fwd_name.c_str());
+            } else {
+                char info[512];
+                snprintf(info, sizeof(info), "Extraído em: %s (disponível no Homebrew Menu)", xres.target_dir);
+                wait_modal("Port extraído (sem forwarder na Home)", info, fwd_err.c_str(), false);
+                snprintf(g_status_msg, sizeof(g_status_msg), "Extraído: %s", item->name);
+            }
+        } else {
+            char info[448];
+            snprintf(info, sizeof(info), "Extraído em: %s (%u arquivos)", xres.target_dir, xres.files_extracted);
+            wait_modal("Pacote extraído com sucesso!", info,
+                       "ZIP temporário removido.", false);
+            snprintf(g_status_msg, sizeof(g_status_msg), "Extraído: %s", item->name);
+        }
+    } else if (has_extension_ci(item->name, ".nsp")) {
+        std::string nsp_err;
+        bool nsp_ok = installNspToHome(
+            dl_path,
+            [](int step, int total, const std::string& lbl) {
+                double pct = (total > 0) ? (static_cast<double>(step) * 100.0 / total) : 0.0;
+                draw_modal("Etapa 2/2 — Instalando NSP na Home...", lbl.c_str(),
+                           "Registrando título no menu HOME do Switch...", pct, COL_GREEN, "");
+            },
+            nsp_err);
+
+        if (nsp_ok) {
+            unlink(dl_path);
+            wait_modal("Instalado na Home do Switch!", item->name,
+                       "NSP temporário removido. Volte para a Home para jogar!", false);
+            snprintf(g_status_msg, sizeof(g_status_msg), "Instalado na Home: %s", item->name);
+        } else {
+            wait_modal("Erro ao instalar NSP", nsp_err.c_str(),
+                       "Arquivo mantido em /switch/SwitchNaMaoPorts/downloads/", true);
+            snprintf(g_status_msg, sizeof(g_status_msg), "Erro NSP: %s", nsp_err.c_str());
         }
     } else if (has_extension_ci(item->name, ".nro")) {
         install_single_nro(dl_path, item->name);
@@ -495,7 +569,7 @@ static void handle_download_item(const GofileItem *item) {
         char info[560];
         snprintf(info, sizeof(info), "Salvo em: %s", dl_path);
         wait_modal("Download concluído!", info,
-                   "Arquivo mantido intacto na pasta de downloads.", false);
+                   "Formato não suportado para extração automática (use ZIP/NSP/NRO).", false);
         snprintf(g_status_msg, sizeof(g_status_msg), "Baixado: %s", item->name);
     }
 }
@@ -504,23 +578,9 @@ int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
 
+    romfsInit();
     gfx_init();
-    static const SocketInitConfig sock_cfg = {
-        .tcp_tx_buf_size     = 0x40000,   // 256 KB
-        .tcp_rx_buf_size     = 0x80000,   // 512 KB
-        .tcp_tx_buf_max_size = 0x80000,   // 512 KB
-        .tcp_rx_buf_max_size = 0x200000,  // 2 MB (estavel ate em Applet Mode)
-        .udp_tx_buf_size     = 0x2400,
-        .udp_rx_buf_size     = 0xA500,
-        .sb_efficiency       = 4,
-        .num_bsd_sessions    = 3,
-        .bsd_service_type    = BsdServiceType_User,
-    };
-    if (R_FAILED(socketInitialize(&sock_cfg))) {
-        socketInitializeDefault();
-    }
-    appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
-    appletSetMediaPlaybackState(true);
+    socketInitializeDefault();
     gofile_global_init();
     gfx_image_load_mem(&g_logo, logo_bin, (int)logo_bin_size);
 
@@ -571,7 +631,7 @@ int main(int argc, char **argv) {
             redraw = true;
         } else if (kDown & HidNpadButton_Y) {
             g_extract_mode = (ExtractMode)(((int)g_extract_mode + 1) % 3);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Modo de extração: %s", extract_mode_label(g_extract_mode));
+            snprintf(g_status_msg, sizeof(g_status_msg), "Modo: %s", extract_mode_label(g_extract_mode));
             redraw = true;
         } else if (kDown & HidNpadButton_B) {
             if (g_nav_depth > 0) {
@@ -609,5 +669,6 @@ int main(int argc, char **argv) {
     gofile_global_cleanup();
     socketExit();
     gfx_exit();
+    romfsExit();
     return 0;
 }
