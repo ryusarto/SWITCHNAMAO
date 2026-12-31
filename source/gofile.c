@@ -747,6 +747,18 @@ static void append_item(GofileItem **arr, size_t *count, size_t *cap, const Gofi
     (*arr)[(*count)++] = *it;
 }
 
+static bool catalog_romfs_load(GofileListing *out_listing) {
+    json_error_t jerr;
+    json_t *root = json_load_file("romfs:/catalog.json", 0, &jerr);
+    if (!root) return false;
+    bool ok = parse_catalog_json_root(root, out_listing, false);
+    if (ok) {
+        snprintf(g_wt_mode_label, sizeof(g_wt_mode_label), "Catalogo Embutido");
+    }
+    json_decref(root);
+    return ok;
+}
+
 bool gofile_load_flat_catalog(const char *root_id,
                               bool force_refresh,
                               GofileListing *out_listing,
@@ -754,28 +766,30 @@ bool gofile_load_flat_catalog(const char *root_id,
                               void *userdata,
                               char *err_buf,
                               size_t err_len) {
-    // 1. Primary universal source: GitHub CDN catalog.json (zero Gofile API calls, never 429s, instant!)
+    // 1. Primary universal source: GitHub CDN catalog.json (instant, zero Gofile API calls when repo is public)
     char cdn_err[128] = {0};
     if (fetch_cdn_catalog(out_listing, cdn_err, sizeof(cdn_err))) {
         return true;
     }
 
-    // 2. Fallback: local SD cache (if offline or GitHub momentarily unreachable)
-    if (!force_refresh && catalog_cache_load(out_listing, false)) {
-        return true;
-    }
-
-    // 3. Last-resort fallback: direct Gofile API scan
-    if (force_refresh) {
+    // 2. Fast local path on startup: SD cache -> embedded romfs:/catalog.json (never starts empty!)
+    if (!force_refresh) {
+        if (catalog_cache_load(out_listing, false)) {
+            return true;
+        }
+        if (catalog_romfs_load(out_listing)) {
+            return true;
+        }
+    } else {
         folder_cache_clear();
     }
 
+    // 3. Direct Gofile API scan (with 1.5s gentle pacing between subfolders)
     GofileListing root_list = {0};
     if (!gofile_list_folder(root_id, &root_list, err_buf, err_len)) {
-        // Fallback to stale disk cache if Gofile is temporarily rate-limiting
-        if (catalog_cache_load(out_listing, true)) {
-            return true;
-        }
+        // Never leave the user with an empty screen! Fallback to SD cache or embedded romfs catalog
+        if (catalog_cache_load(out_listing, true)) return true;
+        if (catalog_romfs_load(out_listing)) return true;
         return false;
     }
 
@@ -798,7 +812,7 @@ bool gofile_load_flat_catalog(const char *root_id,
         } else {
             cur_sub++;
             if (scan_cb) scan_cb(cur_sub, total_subs, it.name, userdata);
-            usleep(350000); // Gentle 350ms pacing to avoid 429 rate limit
+            usleep(1500000); // 1.5s gentle pacing to avoid Gofile 429 rate limit
 
             GofileListing sub = {0};
             char sub_err[128] = {0};
@@ -1078,6 +1092,17 @@ bool gofile_download_file(const GofileItem *item,
     if (!is_split && res == CURLE_OK && resume_from > 0 && http_code == 200) {
         unlink(part_path);
         return gofile_download_file(item, dest_path, progress_cb, userdata, cancelled, err_buf, err_len);
+    }
+
+    // If guest token expired (401/403), fetch a fresh guest token once and retry automatically
+    static bool s_retrying_dl_auth = false;
+    if (!s_retrying_dl_auth && (http_code == 401 || http_code == 403)) {
+        if (fetch_new_guest_token(err_buf, err_len)) {
+            s_retrying_dl_auth = true;
+            bool ok_retry = gofile_download_file(item, dest_path, progress_cb, userdata, cancelled, err_buf, err_len);
+            s_retrying_dl_auth = false;
+            return ok_retry;
+        }
     }
 
     if (dctx.write_error || res != CURLE_OK || (http_code != 200 && http_code != 206)) {
