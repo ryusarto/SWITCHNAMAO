@@ -1,0 +1,28 @@
+name: Build SwitchNaMaoPorts (.nro)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile SwitchNaMaoPorts.nro inside devkitpro/devkita64
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/src" -w /src devkitpro/devkita64:latest bash -lc "
+            dkp-pacman -Sy --noconfirm switch-curl switch-jansson switch-minizip switch-zlib switch-mbedtls &&
+            make -j\$(nproc) &&
+            ls -lh SwitchNaMaoPorts.nro
+          "
+
+      - name: Upload SwitchNaMaoPorts.nro artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwitchNaMaoPorts-nro
+          path: SwitchNaMaoPorts.nro

@@ -1,0 +1,57 @@
+# Switch Na Mão Ports
+
+**Cliente nativo de Nintendo Switch (Atmosphère) em C para o catálogo de ports no Gofile (`gofile.io/d/u743J0`)**, com **HUD gráfico 720p inspirado no Gofile**, atualização automática do token dinâmico (`wt.obf.js` via Duktape embutido), download em streaming com retomada e extração inteligente direto para o cartão SD.
+
+---
+
+## Recursos
+
+- **HUD Gráfico 720p Estilo Gofile:**
+  - Interface nativa 1280×720 renderizada diretamente no framebuffer do Switch usando a fonte do sistema (`PlSharedFontType_Standard`), tema Dark Navy (`#0F172A`), logo circular **Switch Na Mão** na sidebar, datas e tamanhos de cada arquivo, alerta visual para arquivos `>4GB FAT32` e modais de progresso em tempo real.
+- **Zero Configuração & Auto-Atualização do Token `X-Website-Token` (`wt`):**
+  - Pré-configurado com a pasta `gofile.io/d/u743J0` (com navegação completa em subpastas).
+  - Embute o motor JavaScript **Duktape** para baixar e executar o `https://gofile.io/js/wt.obf.js` oficial do Gofile diretamente no Switch — se o Gofile trocar o salt ou a ofuscação, o app atualiza automaticamente ao detectar `401`.
+  - Sincroniza automaticamente o offset de relógio usando o header HTTP `Date:` do servidor (funciona mesmo em Switch/emuMMC com data/hora dessincronizada).
+  - Salva o `accountToken` em cache (`sdmc:/switch/SwitchNaMaoPorts/token.cache`) para evitar rate limit (`429`).
+- **Download em Streaming com Retomada:**
+  - Grava direto no SD com buffer de 256 KB (`.part`), retomando de onde parou caso o Wi-Fi oscile ou você cancele com `B`.
+  - Validação prévia de espaço livre no SD e limite de 4 GB do FAT32.
+- **Instalação Automática Inteligente:**
+  - **`.zip`:** detecta automaticamente se o pacote vai na raiz `sdmc:/` (quando contém `switch/`, `atmosphere/`, `config/`, `retroarch/`, `roms/`), em `sdmc:/switch/` (quando possui uma única pasta raiz) ou em `sdmc:/switch/<nome_do_zip>/` (arquivos soltos), removendo o `.zip` temporário após extrair.
+  - **`.nro`:** move automaticamente para `sdmc:/switch/<nome>/<nome>.nro`.
+  - **Outros formatos:** ficam salvos intactos em `sdmc:/switch/SwitchNaMaoPorts/downloads/`.
+
+---
+
+## Instalação no Switch
+
+1. Copie `SwitchNaMaoPorts.nro` para:
+   ```
+   sdmc:/switch/SwitchNaMaoPorts/SwitchNaMaoPorts.nro
+   ```
+2. Abra o Homebrew Menu em **Full RAM (Title Override)** segurando **`R`** ao iniciar qualquer jogo.
+3. Execute **Switch Na Mão Ports**.
+
+---
+
+## Controles
+
+| Botão | Ação |
+| :--- | :--- |
+| `Cima / Baixo` | Navegar pelos arquivos e pastas |
+| `L / R` | Pular 10 itens |
+| `A` | Abrir pasta ou baixar/instalar arquivo |
+| `B` | Voltar pasta anterior (ou cancelar download em andamento) |
+| `X` | Atualizar listagem do Gofile |
+| `Y` | Alternar modo de extração (`Auto` / `/switch/` / `Raiz SD`) |
+| `+` | Sair |
+
+---
+
+## Compilando do Código-Fonte
+
+Requer **devkitPro** (`devkitA64`, `libnx`, `switch-tools`, `switch-curl`, `switch-jansson`, `switch-minizip`, `switch-zlib`, `switch-mbedtls`):
+
+```bash
+make -j$(nproc)
+```
