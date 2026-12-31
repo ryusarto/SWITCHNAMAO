@@ -21,17 +21,23 @@ typedef struct {
     char extracted_nro[512];     // Main .nro found (prefers /switch/...)
     char extracted_nsp[512];     // Main .nsp found (e.g. forwarder/port NSP inside ZIP)
     uint32_t files_extracted;
+    uint32_t skipped_configs;    // Existing .ini/.sav/.toml/.cfg/.json preserved
+    uint64_t total_uncompressed;
 } ZipExtractResult;
 
 typedef void (*ZipProgressCb)(uint32_t current_file, uint32_t total_files, const char *filename, void *userdata);
+typedef void (*ZipFileRecordedCb)(const char *full_path, void *userdata);
 
 bool ensure_dir_recursive(const char *dir_path);
 bool has_extension_ci(const char *filename, const char *ext);
+bool is_protected_config_file(const char *filename);
 
 bool extract_switch_zip(const char *zip_path,
                         const char *original_name,
                         ExtractMode mode,
+                        bool protect_configs,
                         ZipProgressCb progress_cb,
+                        ZipFileRecordedCb recorded_cb,
                         void *userdata,
                         ZipExtractResult *out_result,
                         char *err_buf,

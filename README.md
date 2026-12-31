@@ -16,6 +16,13 @@
 - **Download em Streaming com Retomada:**
   - Grava direto no SD com buffer de 256 KB (`.part`), retomando de onde parou caso o Wi-Fi oscile ou você cancele com `B`.
   - Validação prévia de espaço livre no SD e limite de 4 GB do FAT32.
+- **Filtros e Ordenação (`ZL`):** alterne entre **Recentes** (recém-adicionados no topo), **Nome (A-Z)**, **Maior tamanho** e **Menor tamanho**.
+- **Badges `Instalado` e `Nova versão!` + Gerenciador/Desinstalador (`-`):**
+  - Registra cada port instalado em `sdmc:/switch/SwitchNaMaoPorts/installed.json`, marcando automaticamente itens **Instalados** e destacando **`Nova versão!`** quando o Gofile receber atualização (data mais nova ou tamanho diferente).
+  - Aperte **`-`** para abrir o **Gerenciador de Ports Instalados** e desinstalar completamente qualquer jogo (remove o ícone da Home + todos os arquivos extraídos do SD).
+- **Proteção de `.ini` / `.sav` (`Y`):** ativada por padrão — ao atualizar um port já instalado, não sobrescreve `.ini`, `.sav`, `.toml`, `.cfg` nem `.json` existentes.
+- **Verificação Real de Espaço Descomprimido:** soma o tamanho descomprimido real de todos os arquivos dentro do `.zip`/`.rar` (+10% de margem) antes de começar a extrair.
+- **Auto-Update via GitHub Releases (`ZR`):** verifica automaticamente novas versões em `ryusarto/SWITCHNAMAO` e atualiza o próprio `.nro` com 1 clique.
 - **Instalação Automática Direto na Home do Switch (`.zip`, `.rar`, `.nsp`, `.nro`):**
   - **Suporte nativo a `.zip` e `.rar` (RAR3/RAR4/RAR5 via UnRAR 7.3.3 com NEON CRC32/AES):** ambos passam pela mesma análise inteligente de wrapper — se o arquivo vier dentro de uma pasta envoltório (ex.: `Pokemon Alpha Sapphire/switch/...` ou `NomeDoPort/retroarch/...`), remove automaticamente o envoltório e extrai direto na raiz `sdmc:/`.
   - **Forwarder automático para `.nro`:** quando o pacote instala um `.nro`, lê nome/autor/ícone do `.nro` e cria/instala o ícone direto no **menu HOME do Switch** usando `splCrypto` + `nx-hbloader` embutido em `romfs:/hbl/` + `ncm` + `ns` (baseado em `sphaira` / `OQB-updater`, sem precisar de `prod.keys`).
@@ -41,10 +48,13 @@
 | :--- | :--- |
 | `Cima / Baixo` | Navegar pelos arquivos e pastas |
 | `L / R` | Pular 10 itens |
-| `A` | Abrir pasta ou baixar/instalar arquivo |
+| `A` | Abrir pasta ou baixar/instalar port direto na Home |
 | `B` | Voltar pasta anterior (ou cancelar download em andamento) |
+| `ZL` | Alternar ordenação (`Recentes` / `Nome (A-Z)` / `Maior` / `Menor`) |
+| `-` (Minus) | Abrir **Gerenciador de Ports Instalados** (desinstalar por completo Home + SD) |
 | `X` | Atualizar listagem do Gofile |
-| `Y` | Alternar modo de extração (`Auto` / `/switch/` / `Raiz SD`) |
+| `Y` | Alternar proteção de `.ini`/`.sav`/`.toml`/`.cfg`/`.json` |
+| `ZR` | Verificar / instalar **Auto-Update** do Switch Na Mão Ports via GitHub Releases |
 | `+` | Sair |
 
 ---

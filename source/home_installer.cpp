@@ -231,7 +231,9 @@ bool buildInstallContentMeta(const std::vector<u8>& cnmt_bytes,
 bool installNroForwarderToHome(const std::string& nro_path,
                                HomeInstallProgressFn progress,
                                std::string& installed_name_out,
+                               uint64_t& installed_tid_out,
                                std::string& error_out) {
+    installed_tid_out = 0;
     fwd::Config cfg;
     Result rc = fwd::configFromNro(nro_path, cfg);
     if (R_FAILED(rc)) {
@@ -250,12 +252,22 @@ bool installNroForwarderToHome(const std::string& nro_path,
         error_out = "Erro ao instalar forwarder na Home: " + fwd::resultToString(rc);
         return false;
     }
+
+    // Derive exact forwarder TID (same SHA-256 formula as fwd::install)
+    std::string norm = cfg.nro_path;
+    if (norm.rfind("sdmc:", 0) == 0) norm = norm.substr(5);
+    u64 hash_data[SHA256_HASH_SIZE / sizeof(u64)] = {};
+    std::string hash_input = norm + norm;
+    sha256CalculateHash(hash_data, hash_input.data(), hash_input.length());
+    installed_tid_out = 0x0500000000000000ULL | (hash_data[0] & 0x00FFFFFFFFFFF000ULL);
     return true;
 }
 
 bool installNspToHome(const std::string& nsp_path,
                       HomeInstallProgressFn progress,
+                      uint64_t& installed_tid_out,
                       std::string& error_out) {
+    installed_tid_out = 0;
     FILE* fp = fopen(nsp_path.c_str(), "rb");
     if (!fp) {
         error_out = "Não foi possível abrir o arquivo .nsp";
@@ -465,6 +477,7 @@ bool installNspToHome(const std::string& nsp_path,
             rec.storage_id = NcmStorageId_SdCard;
             fwd::ns_ex::PushApplicationRecord(base_tid, &rec, 1);
             fwd::ns_ex::InvalidateApplicationControlCache(base_tid);
+            if (installed_tid_out == 0) installed_tid_out = base_tid;
         }
     }
 

@@ -25,7 +25,7 @@ ROMFS       := romfs
 
 APP_TITLE   := Switch Na Mão Ports
 APP_AUTHOR  := Ryusarto
-APP_VERSION := 2.1.0
+APP_VERSION := 2.2.0
 
 #---------------------------------------------------------------------------------
 # Compiler & Linker options

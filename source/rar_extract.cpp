@@ -19,6 +19,8 @@ typedef intptr_t LPARAM;
 #include <cstring>
 #include <strings.h>
 #include <string>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <vector>
 
 namespace {
@@ -161,14 +163,16 @@ void analyzeRarEntries(const std::vector<std::string>& entries,
 bool extract_switch_rar(const char *rar_path,
                         const char *original_name,
                         ExtractMode mode,
+                        bool protect_configs,
                         ZipProgressCb progress_cb,
+                        ZipFileRecordedCb recorded_cb,
                         void *userdata,
                         ZipExtractResult *out_result,
                         char *err_buf,
                         size_t err_len) {
     if (out_result) memset(out_result, 0, sizeof(*out_result));
 
-    // Pass 1: List all entries to analyze layout (wrapper strip / SD root / /switch/)
+    // Pass 1: List all entries to analyze layout & real uncompressed size
     RAROpenArchiveDataEx open_list{};
     open_list.ArcName = const_cast<char*>(rar_path);
     open_list.OpenMode = RAR_OM_LIST;
@@ -181,12 +185,14 @@ bool extract_switch_rar(const char *rar_path,
     }
 
     std::vector<std::string> valid_entries;
+    uint64_t total_uncomp = 0;
     RARHeaderDataEx hdr{};
     while (RARReadHeaderEx(h_list, &hdr) == 0) {
         bool is_dir = (hdr.Flags & RHDF_DIRECTORY) != 0;
         std::string norm = normalizePath(hdr.FileName);
         if (!is_dir && isSafeEntry(norm) && !isMacosJunk(norm)) {
             valid_entries.push_back(norm);
+            total_uncomp += ((uint64_t)hdr.UnpSizeHigh << 32) | (uint64_t)hdr.UnpSize;
         }
         if (RARProcessFile(h_list, RAR_SKIP, nullptr, nullptr) != 0) {
             break;
@@ -199,12 +205,25 @@ bool extract_switch_rar(const char *rar_path,
         return false;
     }
 
+    // Real uncompressed space check (+10% margin) before extracting
+    struct statvfs stv;
+    if (statvfs("sdmc:/", &stv) == 0 && total_uncomp > 0) {
+        uint64_t free_sd = (uint64_t)stv.f_bavail * (uint64_t)stv.f_frsize;
+        uint64_t needed_sd = total_uncomp + (total_uncomp / 10);
+        if (free_sd < needed_sd) {
+            snprintf(err_buf, err_len, "Espaco insuficiente! Necessario %.1f MB descomprimidos (livre: %.1f MB)",
+                     (double)needed_sd / (1024.0 * 1024.0), (double)free_sd / (1024.0 * 1024.0));
+            return false;
+        }
+    }
+
     std::string base_dir, strip_prefix;
     analyzeRarEntries(valid_entries, original_name, mode, base_dir, strip_prefix);
 
     if (out_result) {
         snprintf(out_result->target_dir, sizeof(out_result->target_dir), "%s", base_dir.c_str());
         snprintf(out_result->stripped_wrapper, sizeof(out_result->stripped_wrapper), "%s", strip_prefix.c_str());
+        out_result->total_uncompressed = total_uncomp;
     }
 
     if (base_dir != "sdmc:/") {
@@ -259,11 +278,25 @@ bool extract_switch_rar(const char *rar_path,
             ensure_dir_recursive(full_path.substr(0, last_slash).c_str());
         }
 
+        // Protect existing .ini/.sav/.toml/.cfg/.json on updates
+        if (protect_configs && is_protected_config_file(full_path.c_str())) {
+            struct stat st_exist;
+            if (stat(full_path.c_str(), &st_exist) == 0) {
+                RARProcessFile(h_ext, RAR_SKIP, nullptr, nullptr);
+                if (out_result) out_result->skipped_configs++;
+                continue;
+            }
+        }
+
         int rc = RARProcessFile(h_ext, RAR_EXTRACT, nullptr, const_cast<char*>(full_path.c_str()));
         if (rc != 0) {
             snprintf(err_buf, err_len, "Erro ao extrair %s (RAR codigo %d)", entry.c_str(), rc);
             ok = false;
             break;
+        }
+
+        if (recorded_cb && !has_extension_ci(full_path.c_str(), ".nsp")) {
+            recorded_cb(full_path.c_str(), userdata);
         }
 
         if (out_result) {

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 
 bool ensure_dir_recursive(const char *dir_path) {
     if (!dir_path || !*dir_path) return false;
@@ -49,6 +50,20 @@ bool has_extension_ci(const char *filename, const char *ext) {
     size_t elen = strlen(ext);
     if (flen < elen) return false;
     return strcasecmp(filename + flen - elen, ext) == 0;
+}
+
+bool is_protected_config_file(const char *filename) {
+    return has_extension_ci(filename, ".ini") ||
+           has_extension_ci(filename, ".sav") ||
+           has_extension_ci(filename, ".toml") ||
+           has_extension_ci(filename, ".cfg") ||
+           has_extension_ci(filename, ".json");
+}
+
+static uint64_t get_sd_free_for_extract(void) {
+    struct statvfs st;
+    if (statvfs("sdmc:/", &st) != 0) return 0;
+    return (uint64_t)st.f_bavail * (uint64_t)st.f_frsize;
 }
 
 static bool is_safe_zip_entry(const char *name) {
@@ -103,10 +118,21 @@ static void analyze_zip_layout(unzFile uf,
                                char *out_base_dir,
                                size_t out_base_len,
                                char *out_strip_prefix,
-                               size_t out_strip_len) {
+                               size_t out_strip_len,
+                               uint64_t *out_total_uncompressed) {
     out_strip_prefix[0] = '\0';
+    uint64_t total_uncomp = 0;
 
     if (mode == EXTRACT_MODE_SD_ROOT) {
+        if (unzGoToFirstFile(uf) == UNZ_OK) {
+            do {
+                unz_file_info64 info;
+                if (unzGetCurrentFileInfo64(uf, &info, NULL, 0, NULL, 0, NULL, 0) == UNZ_OK) {
+                    total_uncomp += (uint64_t)info.uncompressed_size;
+                }
+            } while (unzGoToNextFile(uf) == UNZ_OK);
+        }
+        if (out_total_uncompressed) *out_total_uncompressed = total_uncomp;
         snprintf(out_base_dir, out_base_len, "sdmc:/");
         return;
     }
@@ -131,6 +157,7 @@ static void analyze_zip_layout(unzFile uf,
                 if (*q == '\\') *q = '/';
             }
             if (!is_safe_zip_entry(entry) || is_macos_junk(entry)) continue;
+            total_uncomp += (uint64_t)info.uncompressed_size;
 
             if (has_extension_ci(entry, ".nsp")) {
                 any_root_nsp = true;
@@ -178,6 +205,8 @@ static void analyze_zip_layout(unzFile uf,
         } while (unzGoToNextFile(uf) == UNZ_OK);
     }
 
+    if (out_total_uncompressed) *out_total_uncompressed = total_uncomp;
+
     if (mode == EXTRACT_MODE_AUTO) {
         if (has_top_sd_root_dir) {
             // Top level already contains switch/, retroarch/, atmosphere/, etc.
@@ -217,7 +246,9 @@ static void analyze_zip_layout(unzFile uf,
 bool extract_switch_zip(const char *zip_path,
                         const char *original_name,
                         ExtractMode mode,
+                        bool protect_configs,
                         ZipProgressCb progress_cb,
+                        ZipFileRecordedCb recorded_cb,
                         void *userdata,
                         ZipExtractResult *out_result,
                         char *err_buf,
@@ -239,11 +270,23 @@ bool extract_switch_zip(const char *zip_path,
 
     char base_dir[384] = {0};
     char strip_prefix[256] = {0};
-    analyze_zip_layout(uf, original_name, mode, base_dir, sizeof(base_dir), strip_prefix, sizeof(strip_prefix));
+    uint64_t total_uncomp = 0;
+    analyze_zip_layout(uf, original_name, mode, base_dir, sizeof(base_dir), strip_prefix, sizeof(strip_prefix), &total_uncomp);
+
+    // Real uncompressed space check (+10% margin) before extracting
+    uint64_t free_sd = get_sd_free_for_extract();
+    uint64_t needed_sd = total_uncomp + (total_uncomp / 10);
+    if (free_sd > 0 && total_uncomp > 0 && free_sd < needed_sd) {
+        unzClose(uf);
+        snprintf(err_buf, err_len, "Espaco insuficiente! Necessario %.1f MB descomprimidos (livre: %.1f MB)",
+                 (double)needed_sd / (1024.0 * 1024.0), (double)free_sd / (1024.0 * 1024.0));
+        return false;
+    }
 
     if (out_result) {
         snprintf(out_result->target_dir, sizeof(out_result->target_dir), "%s", base_dir);
         snprintf(out_result->stripped_wrapper, sizeof(out_result->stripped_wrapper), "%s", strip_prefix);
+        out_result->total_uncompressed = total_uncomp;
     }
 
     if (strcmp(base_dir, "sdmc:/") != 0) {
@@ -319,6 +362,15 @@ bool extract_switch_zip(const char *zip_path,
             *last_slash = '/';
         }
 
+        // Protect existing .ini/.sav/.toml/.cfg/.json on updates
+        if (protect_configs && is_protected_config_file(full_path)) {
+            struct stat st_exist;
+            if (stat(full_path, &st_exist) == 0) {
+                if (out_result) out_result->skipped_configs++;
+                continue;
+            }
+        }
+
         if (unzOpenCurrentFile(uf) != UNZ_OK) {
             snprintf(err_buf, err_len, "Erro ao abrir entrada %s no ZIP", entry);
             ok = false;
@@ -350,6 +402,10 @@ bool extract_switch_zip(const char *zip_path,
         fclose(out);
         unzCloseCurrentFile(uf);
         if (!ok) break;
+
+        if (recorded_cb && !has_extension_ci(full_path, ".nsp")) {
+            recorded_cb(full_path, userdata);
+        }
 
         if (out_result) {
             out_result->files_extracted++;
